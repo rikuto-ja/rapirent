@@ -880,7 +880,6 @@ tr.prod-drag-over {
     </div>
     <div class="header-controls">
       <button type="button" class="danger solid" id="staff-call-btn" style="font-size: 18px; padding: 10px 20px;" onclick="triggerStaffCall()">スタッフ呼び出し</button>
-      <button type="button" onclick="exitSelfMode()">スタッフ画面へ</button>
     </div>
   </header>
 
@@ -969,13 +968,13 @@ tr.prod-drag-over {
         <div class="form-group"><label>施設名</label><input type="text" id="set-facility-name"></div>
         <div class="form-group"><label>標準貸出期間（日）</label><input type="number" id="set-loan-days" min="1"></div>
         <div class="form-group"><label>1人あたり貸出上限（点）</label><input type="number" id="set-loan-limit" min="1"></div>
-        <div class="form-group"><label>セルフ端末用パスワード（セルフ端末への切替に必要）</label><input type="text" id="set-self-passcode" inputmode="numeric"></div>
       </div>
       <label style="display:flex;align-items:center;gap:8px;font-weight:bold;margin:10px 0;">
         <input type="checkbox" id="set-slip-enabled" style="width:auto;"> 貸出・返却の明細を発行する
       </label>
       <div class="feature-panel">
         <h3>セルフ端末</h3>
+        <div class="form-group"><label>セルフ端末用パスワード（セルフ端末への切替に必要）</label><input type="text" id="set-self-passcode" inputmode="numeric"></div>
         <label style="display:flex;align-items:center;gap:8px;font-weight:bold;margin:10px 0;">
           <input type="checkbox" id="set-self-register" style="width:auto;"> セルフ端末で利用者登録できるようにする
         </label>
@@ -1118,7 +1117,7 @@ tr.prod-drag-over {
     measurementId: "G-8X08YW7V4V"
   };
   const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
-  const APP_VERSION = "v7";
+  const APP_VERSION = "v8";
 
   // ==========================================================================
   // 2. 状態
@@ -1451,8 +1450,9 @@ tr.prod-drag-over {
     console.error(e);
     if (String(e && e.code || "").includes("permission") || String(e && e.code || "").includes("unauthenticated")) {
       $("auth-expired-banner").classList.remove("hidden");
+      toast("保存に失敗しました（" + (e.code || e.message || e) + "）。Firestoreルールとログイン状態を確認してください。");
     } else {
-      toast("保存に失敗しました。通信状況を確認してください。");
+      toast("保存に失敗しました（" + ((e && (e.code || e.message)) || e) + "）。通信状況を確認してください。");
     }
   }
 
@@ -1461,7 +1461,7 @@ tr.prod-drag-over {
     if (String(e && e.code || "").includes("permission") || String(e && e.code || "").includes("unauthenticated")) {
       $("auth-expired-banner").classList.remove("hidden");
     } else {
-      toast("データの読み込みに失敗しました。通信状況を確認してください。");
+      toast("データの読み込みに失敗しました（" + ((e && (e.code || e.message)) || e) + "）。通信状況を確認してください。");
     }
   }
   const userDoc = (kind, id) => fb.fns.doc(fb.db, "users", fb.uid, kind, String(id));
@@ -2178,29 +2178,23 @@ tr.prod-drag-over {
   async function saveItemRecord(record, isNew) {
     if (DEMO_MODE) { await saveRecord("items", record); return; }
     try {
-      await fb.fns.runTransaction(fb.db, async (t) => {
-        const { query, where } = fb.fns;
-        const existingSnap = await t.get(userDoc("items", record.id));
-        if (!isNew && !existingSnap.exists()) throw userError("この物品は削除されています。画面を更新して確認してください。");
-        const existing = existingSnap.exists() ? existingSnap.data() : null;
-        if (existing) {
-          const claim = await t.get(userDoc("activeLoans", record.id));
-          const legacy = claim.exists() ? null : await t.get(query(userCol("loans"), where("itemId", "==", record.id), where("status", "==", "active")));
-          if (claim.exists() || (legacy && !legacy.empty)) {
-            if ((existing.barcode || "") !== (record.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
-            if ((existing.manualStatus || "") !== (record.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
-          }
-        }
-        if (record.barcode) {
-          const idx = await t.get(userDoc("barcodes", indexDocId("b", record.barcode)));
-          if (idx.exists() && idx.data().ownerId !== record.id) throw userError("そのバーコードは別の物品に使われています。");
-          const dup = await t.get(query(userCol("items"), where("barcode", "==", record.barcode)));
-          if (dup.docs.some((d) => d.id !== record.id)) throw userError("そのバーコードは別の物品に使われています。");
-        }
-        t.set(userDoc("items", record.id), record);
-        if (existing && existing.barcode && existing.barcode !== record.barcode) t.delete(userDoc("barcodes", indexDocId("b", existing.barcode)));
-        if (record.barcode) t.set(userDoc("barcodes", indexDocId("b", record.barcode)), { ownerId: record.id, value: record.barcode });
-      });
+      const { getDoc, writeBatch } = fb.fns;
+      const existingSnap = await getDoc(userDoc("items", record.id));
+      if (!isNew && !existingSnap.exists()) throw userError("この物品は削除されています。画面を更新して確認してください。");
+      const existing = existingSnap.exists() ? existingSnap.data() : null;
+      if (existing && activeLoanForItem(record.id)) {
+        if ((existing.barcode || "") !== (record.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
+        if ((existing.manualStatus || "") !== (record.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
+      }
+      if (record.barcode) {
+        const idx = await getDoc(userDoc("barcodes", indexDocId("b", record.barcode)));
+        if (idx.exists() && idx.data().ownerId !== record.id) throw userError("そのバーコードは別の物品に使われています。");
+      }
+      const batch = writeBatch(fb.db);
+      batch.set(userDoc("items", record.id), record);
+      if (existing && existing.barcode && existing.barcode !== record.barcode) batch.delete(userDoc("barcodes", indexDocId("b", existing.barcode)));
+      if (record.barcode) batch.set(userDoc("barcodes", indexDocId("b", record.barcode)), { ownerId: record.id, value: record.barcode });
+      await batch.commit();
       const i = items.findIndex((r) => r.id === record.id);
       if (i >= 0) items[i] = record; else items.push(record);
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
@@ -2208,45 +2202,41 @@ tr.prod-drag-over {
   async function deleteItemRecord(id) {
     if (DEMO_MODE) { await removeRecord("items", id); return; }
     try {
-      await fb.fns.runTransaction(fb.db, async (t) => {
-        const { query, where } = fb.fns;
-        const snap = await t.get(userDoc("items", id));
-        if (!snap.exists()) return;
-        const claim = await t.get(userDoc("activeLoans", id));
-        const legacy = claim.exists() ? null : await t.get(query(userCol("loans"), where("itemId", "==", id), where("status", "==", "active")));
-        if (claim.exists() || (legacy && !legacy.empty)) throw userError("貸出中の物品は削除できません。先に返却してください。");
-        t.delete(userDoc("items", id));
-        if (snap.data().barcode) t.delete(userDoc("barcodes", indexDocId("b", snap.data().barcode)));
-      });
+      const { getDoc, writeBatch } = fb.fns;
+      const snap = await getDoc(userDoc("items", id));
+      if (!snap.exists()) return;
+      if (activeLoanForItem(id)) throw userError("貸出中の物品は削除できません。先に返却してください。");
+      const batch = writeBatch(fb.db);
+      batch.delete(userDoc("items", id));
+      if (snap.data().barcode) batch.delete(userDoc("barcodes", indexDocId("b", snap.data().barcode)));
+      await batch.commit();
       items = items.filter((r) => r.id !== id);
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
   async function saveMemberRecord(record, isNew) {
     if (DEMO_MODE) { await saveRecord("members", record); return; }
     try {
-      await fb.fns.runTransaction(fb.db, async (t) => {
-        const { query, where } = fb.fns;
-        const existingSnap = await t.get(userDoc("members", record.id));
-        if (!isNew && !existingSnap.exists()) throw userError("この利用者は削除されています。画面を更新して確認してください。");
-        const existing = existingSnap.exists() ? existingSnap.data() : null;
-        if (record.code) {
-          const idx = await t.get(userDoc("memberCodes", indexDocId("m", record.code)));
-          if (idx.exists() && idx.data().ownerId !== record.id) throw userError("その会員番号は別の利用者に使われています。");
-          const dup = await t.get(query(userCol("members"), where("code", "==", record.code)));
-          if (dup.docs.some((d) => d.id !== record.id)) throw userError("その会員番号は別の利用者に使われています。");
-        }
-        const phone = normalizePhone(record.phone);
-        if (phone) {
-          const idx = await t.get(userDoc("memberPhones", indexDocId("p", phone)));
-          if (idx.exists() && idx.data().ownerId !== record.id) throw userError("その電話番号はすでに登録されています。");
-        }
-        t.set(userDoc("members", record.id), record);
-        if (existing && existing.code && existing.code !== record.code) t.delete(userDoc("memberCodes", indexDocId("m", existing.code)));
-        if (record.code) t.set(userDoc("memberCodes", indexDocId("m", record.code)), { ownerId: record.id, value: record.code });
-        const oldPhone = existing ? normalizePhone(existing.phone) : "";
-        if (oldPhone && oldPhone !== phone) t.delete(userDoc("memberPhones", indexDocId("p", oldPhone)));
-        if (phone) t.set(userDoc("memberPhones", indexDocId("p", phone)), { ownerId: record.id, value: phone });
-      });
+      const { getDoc, writeBatch } = fb.fns;
+      const existingSnap = await getDoc(userDoc("members", record.id));
+      if (!isNew && !existingSnap.exists()) throw userError("この利用者は削除されています。画面を更新して確認してください。");
+      const existing = existingSnap.exists() ? existingSnap.data() : null;
+      if (record.code) {
+        const idx = await getDoc(userDoc("memberCodes", indexDocId("m", record.code)));
+        if (idx.exists() && idx.data().ownerId !== record.id) throw userError("その会員番号は別の利用者に使われています。");
+      }
+      const phone = normalizePhone(record.phone);
+      if (phone) {
+        const idx = await getDoc(userDoc("memberPhones", indexDocId("p", phone)));
+        if (idx.exists() && idx.data().ownerId !== record.id) throw userError("その電話番号はすでに登録されています。");
+      }
+      const batch = writeBatch(fb.db);
+      batch.set(userDoc("members", record.id), record);
+      if (existing && existing.code && existing.code !== record.code) batch.delete(userDoc("memberCodes", indexDocId("m", existing.code)));
+      if (record.code) batch.set(userDoc("memberCodes", indexDocId("m", record.code)), { ownerId: record.id, value: record.code });
+      const oldPhone = existing ? normalizePhone(existing.phone) : "";
+      if (oldPhone && oldPhone !== phone) batch.delete(userDoc("memberPhones", indexDocId("p", oldPhone)));
+      if (phone) batch.set(userDoc("memberPhones", indexDocId("p", phone)), { ownerId: record.id, value: phone });
+      await batch.commit();
       const i = members.findIndex((r) => r.id === record.id);
       if (i >= 0) members[i] = record; else members.push(record);
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
@@ -2254,17 +2244,16 @@ tr.prod-drag-over {
   async function deleteMemberRecord(id) {
     if (DEMO_MODE) { await removeRecord("members", id); return; }
     try {
-      await fb.fns.runTransaction(fb.db, async (t) => {
-        const { query, where } = fb.fns;
-        const snap = await t.get(userDoc("members", id));
-        if (!snap.exists()) return;
-        const active = await t.get(query(userCol("loans"), where("memberId", "==", id), where("status", "==", "active")));
-        if (!active.empty) throw userError("貸出中の物品がある利用者は削除できません。");
-        t.delete(userDoc("members", id));
-        if (snap.data().code) t.delete(userDoc("memberCodes", indexDocId("m", snap.data().code)));
-        const phone = normalizePhone(snap.data().phone);
-        if (phone) t.delete(userDoc("memberPhones", indexDocId("p", phone)));
-      });
+      const { getDoc, writeBatch } = fb.fns;
+      const snap = await getDoc(userDoc("members", id));
+      if (!snap.exists()) return;
+      if (activeLoansForMember(id).length) throw userError("貸出中の物品がある利用者は削除できません。");
+      const batch = writeBatch(fb.db);
+      batch.delete(userDoc("members", id));
+      if (snap.data().code) batch.delete(userDoc("memberCodes", indexDocId("m", snap.data().code)));
+      const phone = normalizePhone(snap.data().phone);
+      if (phone) batch.delete(userDoc("memberPhones", indexDocId("p", phone)));
+      await batch.commit();
       members = members.filter((r) => r.id !== id);
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
@@ -2332,7 +2321,7 @@ tr.prod-drag-over {
       loanDays: loanDaysRaw ? Number(loanDaysRaw) : "",
       manualStatus: $("item-manual-status").value,
       author: $("item-author").value.trim(), note: $("item-note").value.trim(),
-      createdAt: existing ? existing.createdAt : nowIso()
+      createdAt: (existing && existing.createdAt) || nowIso()
     };
     try {
       await saveItemRecord(record, isNew);
@@ -2447,7 +2436,7 @@ tr.prod-drag-over {
       phone, email: $("member-email").value.trim(),
       birthdate: $("member-birthdate").value, code,
       expires: $("member-expires").value, note: $("member-note").value.trim(),
-      createdAt: existing ? existing.createdAt : nowIso()
+      createdAt: (existing && existing.createdAt) || nowIso()
     };
     try {
       await saveMemberRecord(record, isNew);
