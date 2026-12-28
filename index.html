@@ -1113,15 +1113,16 @@ tr.prod-drag-over {
   //    らぴレジとは別のプロジェクトにすることで、データは完全に分かれます。
   // ==========================================================================
   const FIREBASE_CONFIG = {
-    apiKey: "",
-    authDomain: "",
-    projectId: "",
-    storageBucket: "",
-    messagingSenderId: "",
-    appId: ""
+    apiKey: "AIzaSyDappvKJ-ruoPzlwoLKSaV6-6AW0w7dqX0",
+    authDomain: "rapirent-7e1db.firebaseapp.com",
+    projectId: "rapirent-7e1db",
+    storageBucket: "rapirent-7e1db.firebasestorage.app",
+    messagingSenderId: "543251595022",
+    appId: "1:543251595022:web:c5482835333d335525e15f",
+    measurementId: "G-8X08YW7V4V"
   };
   const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
-  const APP_VERSION = "v1";
+  const APP_VERSION = "v3";
 
   const FIRESTORE_RULES = [
     'rules_version = \'2\';',
@@ -1152,9 +1153,32 @@ tr.prod-drag-over {
 
   let fb = null;             // { auth, db, uid, fns }
   let unsubscribers = [];
+  let dataReady = false;     // 初回読み込み（＋索引の補完）が終わるまで操作を止める
+  let loadedKinds = new Set();
+  let backfillDone = false;
+  let operationBusy = false; // 確定・保存ボタンの連打防止
+  let selfIdleTimer = null;
+  let firebaseInitPromise = null;
+  let scannerOpening = false;
+  let demoLoadWarning = "";
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // onclick="fn(...)" の引数用。名前やカテゴリに ' や " が入っても壊れず、スクリプト注入にもならない
+  const arg = (v) => esc(JSON.stringify(String(v ?? "")));
+  const normalizePhone = (v) => String(v ?? "").replace(/[^0-9]/g, "");
+  const indexDocId = (prefix, value) => prefix + "_" + encodeURIComponent(String(value)).replace(/\./g, "%2E");
+  function userError(msg) { const e = new Error(msg); e.userMessage = msg; return e; }
+  function ensureReady() {
+    if (dataReady) return true;
+    toast("データを読み込み中です。少し待ってからもう一度お試しください。");
+    return false;
+  }
+  async function runExclusive(fn, ...args) {
+    if (operationBusy) { toast("処理中です。少しお待ちください。"); return; }
+    operationBusy = true;
+    try { return await fn(...args); } finally { operationBusy = false; }
+  }
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
   const nowIso = () => new Date().toISOString();
   function fmtDate(iso) {
@@ -1186,19 +1210,55 @@ tr.prod-drag-over {
   // 3. 保存（テストモード=localStorage / 本番=Firestore）
   // ==========================================================================
   const DEMO_KEY = "rapilibrary-demo-v1";
+  function validRecords(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((r) => r && typeof r === "object" && r.id !== undefined && r.id !== null && String(r.id) !== "")
+      .map((r) => Object.assign({}, r, { id: String(r.id) }));
+  }
+  function sanitizeSettings(raw) {
+    const out = { facilityName: "図書館", loanDays: 14, loanLimit: 5, selfPasscode: "" };
+    if (raw && typeof raw === "object") {
+      if (raw.facilityName) out.facilityName = String(raw.facilityName);
+      if (Number.isInteger(Number(raw.loanDays)) && Number(raw.loanDays) >= 1) out.loanDays = Number(raw.loanDays);
+      if (Number.isInteger(Number(raw.loanLimit)) && Number(raw.loanLimit) >= 1) out.loanLimit = Number(raw.loanLimit);
+      if (raw.selfPasscode !== undefined) out.selfPasscode = String(raw.selfPasscode || "");
+    }
+    return out;
+  }
+  function applyDemoData(data) {
+    items = validRecords(data.items); members = validRecords(data.members); loans = validRecords(data.loans);
+    settings = sanitizeSettings(data.settings);
+  }
   function persistDemo() {
     localStorage.setItem(DEMO_KEY, JSON.stringify({ items, members, loans, settings }));
   }
-  function loadDemo() {
+  // 別タブで変更されていたら、書き込む前に最新を取り込む（古い画面で上書きしない）
+  function refreshDemo() {
+    if (!DEMO_MODE || !dataReady) return;
     try {
       const raw = localStorage.getItem(DEMO_KEY);
-      if (raw) {
+      if (raw) applyDemoData(JSON.parse(raw));
+    } catch (e) { /* 読めない場合は今の表示のまま */ }
+  }
+  function loadDemo() {
+    let raw = null;
+    try { raw = localStorage.getItem(DEMO_KEY); } catch (e) {}
+    if (raw) {
+      try {
         const data = JSON.parse(raw);
-        items = data.items || []; members = data.members || []; loans = data.loans || [];
-        settings = Object.assign(settings, data.settings || {});
+        if (!data || typeof data !== "object" || !Array.isArray(data.items) || !Array.isArray(data.members) || !Array.isArray(data.loans)) throw new Error("format");
+        applyDemoData(data);
+        dataReady = true;
+        return;
+      } catch (e) {
+        // 壊れたデータを黙って消さない。元の文字列を別キーに退避してから始める
+        try { localStorage.setItem(DEMO_KEY + "-corrupt-" + Date.now(), raw); } catch (e2) {}
+        demoLoadWarning = "保存データが壊れていたため、元のデータを退避して空の状態で開始しました。";
+        items = []; members = []; loans = []; settings = sanitizeSettings(null);
+        dataReady = true;
         return;
       }
-    } catch (e) { /* 壊れていたら初期化 */ }
+    }
     // 初回だけサンプルを入れる
     const m1 = { id: uid(), name: "山田 太郎", kana: "ヤマダ タロウ", address: "東京都千代田区1-1-1", phone: "090-0000-0000", email: "", birthdate: "", code: "M00000001", expires: "", note: "", createdAt: nowIso() };
     members = [m1];
@@ -1208,35 +1268,61 @@ tr.prod-drag-over {
       { id: uid(), name: "プロジェクター", category: "機材", barcode: "RP20000001", location: "事務室", loanDays: 3, manualStatus: "", author: "", note: "", createdAt: nowIso() }
     ];
     loans = [];
-    persistDemo();
+    settings = sanitizeSettings(settings);
+    try { persistDemo(); } catch (e) {}
+    dataReady = true;
+  }
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("storage", (e) => {
+      if (!DEMO_MODE || !dataReady || e.key !== DEMO_KEY) return;
+      refreshDemo();
+      staffCart = staffCart.filter((id) => itemById(id));
+      if (staffMemberId && !memberById(staffMemberId)) staffMemberId = null;
+      if (selfFlow && selfFlow.memberId && !memberById(selfFlow.memberId)) { backToSelfHome(); }
+      renderAll();
+    });
   }
 
   async function saveRecord(kind, record) {
     const list = kind === "items" ? items : kind === "members" ? members : loans;
     const idx = list.findIndex((r) => r.id === record.id);
+    const prev = idx >= 0 ? list[idx] : null;
     if (idx >= 0) list[idx] = record; else list.push(record);
-    if (DEMO_MODE) { persistDemo(); return; }
     try {
+      if (DEMO_MODE) { persistDemo(); return; }
       const { doc, setDoc } = fb.fns;
       await setDoc(doc(fb.db, "users", fb.uid, kind, record.id), record);
-    } catch (e) { handleWriteError(e); throw e; }
+    } catch (e) {
+      // 保存できなかった変更を画面に残さない（貸せたつもり・登録できたつもりを防ぐ）
+      const cur = list.findIndex((r) => r.id === record.id);
+      if (cur >= 0 && list[cur] === record) { if (prev) list[cur] = prev; else list.splice(cur, 1); }
+      handleWriteError(e); throw e;
+    }
   }
   async function removeRecord(kind, id) {
-    if (kind === "items") items = items.filter((r) => r.id !== id);
-    if (kind === "members") members = members.filter((r) => r.id !== id);
-    if (kind === "loans") loans = loans.filter((r) => r.id !== id);
-    if (DEMO_MODE) { persistDemo(); return; }
+    const list = kind === "items" ? items : kind === "members" ? members : loans;
+    const idx = list.findIndex((r) => r.id === id);
+    const prev = idx >= 0 ? list[idx] : null;
+    if (idx >= 0) list.splice(idx, 1);
     try {
+      if (DEMO_MODE) { persistDemo(); return; }
       const { doc, deleteDoc } = fb.fns;
       await deleteDoc(doc(fb.db, "users", fb.uid, kind, id));
-    } catch (e) { handleWriteError(e); throw e; }
+    } catch (e) {
+      if (prev && !list.some((r) => r.id === id)) list.splice(Math.min(idx, list.length), 0, prev);
+      handleWriteError(e); throw e;
+    }
   }
-  async function saveSettingsRecord() {
-    if (DEMO_MODE) { persistDemo(); return; }
+  async function saveSettingsRecord(prevSettings) {
+    const current = settings;
     try {
+      if (DEMO_MODE) { persistDemo(); return; }
       const { doc, setDoc } = fb.fns;
       await setDoc(doc(fb.db, "users", fb.uid, "settings", "main"), settings);
-    } catch (e) { handleWriteError(e); throw e; }
+    } catch (e) {
+      if (prevSettings && settings === current) settings = prevSettings;
+      handleWriteError(e); throw e;
+    }
   }
   function handleWriteError(e) {
     console.error(e);
@@ -1247,46 +1333,98 @@ tr.prod-drag-over {
     }
   }
 
+  function handleReadError(e) {
+    console.error(e);
+    if (String(e && e.code || "").includes("permission") || String(e && e.code || "").includes("unauthenticated")) {
+      $("auth-expired-banner").classList.remove("hidden");
+    } else {
+      toast("データの読み込みに失敗しました。通信状況を確認してください。");
+    }
+  }
+  const userDoc = (kind, id) => fb.fns.doc(fb.db, "users", fb.uid, kind, String(id));
+  const userCol = (kind) => fb.fns.collection(fb.db, "users", fb.uid, kind);
+  // 既存データ（v1で作った分）に、重複防止用の索引と貸出中マークを補完する
+  async function backfillIndexes() {
+    if (DEMO_MODE || backfillDone || !fb || !fb.uid) return;
+    backfillDone = true;
+    const ensure = async (kind, id, data) => {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const snap = await t.get(userDoc(kind, id));
+        if (!snap.exists()) t.set(userDoc(kind, id), data);
+      });
+    };
+    const tasks = [];
+    items.forEach((i) => { if (i.barcode) tasks.push(ensure("barcodes", indexDocId("b", i.barcode), { ownerId: i.id, value: i.barcode })); });
+    members.forEach((m) => {
+      if (m.code) tasks.push(ensure("memberCodes", indexDocId("m", m.code), { ownerId: m.id, value: m.code }));
+      const ph = normalizePhone(m.phone);
+      if (ph) tasks.push(ensure("memberPhones", indexDocId("p", ph), { ownerId: m.id, value: ph }));
+    });
+    loans.filter((l) => l.status === "active").forEach((l) => {
+      tasks.push(ensure("activeLoans", l.itemId, { itemId: l.itemId, loanId: l.id, memberId: l.memberId }));
+    });
+    try { await Promise.all(tasks); } catch (e) { console.warn("索引の補完に失敗しました", e); }
+  }
+
   // ==========================================================================
   // 4. ログイン
   // ==========================================================================
-  async function initFirebase() {
-    const appMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
-    const authMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
-    const fsMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
-    const app = appMod.initializeApp(FIREBASE_CONFIG);
-    fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), uid: null, fns: Object.assign({}, authMod, fsMod) };
-    fb.fns.onAuthStateChanged(fb.auth, (user) => {
-      if (user) {
-        fb.uid = user.uid;
-        subscribeFirestore();
-        showStaffApp();
-      }
-    });
+  function initFirebase() {
+    if (firebaseInitPromise) return firebaseInitPromise;
+    firebaseInitPromise = (async () => {
+      const appMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
+      const authMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
+      const fsMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+      const app = appMod.initializeApp(FIREBASE_CONFIG);
+      fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), uid: null, fns: Object.assign({}, authMod, fsMod) };
+      fb.fns.onAuthStateChanged(fb.auth, (user) => {
+        if (user) {
+          if (fb.uid !== user.uid) { loadedKinds = new Set(); dataReady = false; backfillDone = false; }
+          fb.uid = user.uid;
+          subscribeFirestore();
+          showStaffApp();
+        } else if (fb.uid) {
+          fb.uid = null; dataReady = false;
+          unsubscribers.forEach((u) => u()); unsubscribers = [];
+          $("auth-expired-banner").classList.remove("hidden");
+        }
+      });
+    })();
+    firebaseInitPromise.catch(() => { firebaseInitPromise = null; });
+    return firebaseInitPromise;
   }
   function subscribeFirestore() {
     unsubscribers.forEach((u) => u());
     unsubscribers = [];
     const { collection, doc, onSnapshot } = fb.fns;
+    const markLoaded = (kind) => {
+      loadedKinds.add(kind);
+      if (loadedKinds.size >= 4 && !dataReady) {
+        backfillIndexes().finally(() => { dataReady = true; renderAll(); });
+      }
+    };
     const bind = (kind, setter) => {
       unsubscribers.push(onSnapshot(collection(fb.db, "users", fb.uid, kind), (snap) => {
-        setter(snap.docs.map((d) => Object.assign({ id: d.id }, d.data())));
+        setter(validRecords(snap.docs.map((d) => Object.assign({}, d.data(), { id: d.id }))));
+        markLoaded(kind);
         renderAll();
-      }, handleWriteError));
+      }, handleReadError));
     };
     bind("items", (v) => items = v);
     bind("members", (v) => members = v);
     bind("loans", (v) => loans = v);
     unsubscribers.push(onSnapshot(doc(fb.db, "users", fb.uid, "settings", "main"), (snap) => {
-      if (snap.exists()) settings = Object.assign(settings, snap.data());
+      if (snap.exists()) settings = sanitizeSettings(snap.data());
+      markLoaded("settings");
       renderAll();
-    }, handleWriteError));
+    }, handleReadError));
   }
   async function handleLogin() {
     $("login-error").textContent = "";
     if (DEMO_MODE) {
-      loadDemo();
+      if (!dataReady) loadDemo();
       showStaffApp();
+      if (demoLoadWarning) { toast(demoLoadWarning); demoLoadWarning = ""; }
       return;
     }
     try {
@@ -1324,8 +1462,8 @@ tr.prod-drag-over {
   const MANUAL_STATUS_LABEL = { repair: "修理中", lost: "紛失", disposed: "廃棄" };
 
   function itemStatus(item) {
-    if (item.manualStatus) return { label: MANUAL_STATUS_LABEL[item.manualStatus] || item.manualStatus, cls: "off", lendable: false };
     const loan = activeLoanForItem(item.id);
+    if (item.manualStatus) return { label: MANUAL_STATUS_LABEL[item.manualStatus] || String(item.manualStatus), cls: "off", lendable: false, loan };
     if (loan) {
       if (isOverdue(loan)) return { label: "延滞中", cls: "overdue", lendable: false, loan };
       return { label: "貸出中", cls: "out", lendable: false, loan };
@@ -1334,16 +1472,20 @@ tr.prod-drag-over {
   }
   function findItemByCode(code) {
     const c = String(code || "").trim();
+    if (!c) return undefined; // 空欄でバーコード未登録の物品に当たらないようにする
     return items.find((i) => i.barcode && i.barcode === c) || items.find((i) => i.id === c);
   }
   function findMemberByCode(code) {
     const c = String(code || "").trim();
-    return members.find((m) => m.code === c) || members.find((m) => m.id === c) ||
-      members.find((m) => m.phone && m.phone.replace(/[-\s]/g, "") === c.replace(/[-\s]/g, ""));
+    if (!c) return undefined;
+    return members.find((m) => m.code && m.code === c) || members.find((m) => m.id === c) ||
+      (normalizePhone(c) ? members.find((m) => normalizePhone(m.phone) === normalizePhone(c)) : undefined);
   }
   function nextMemberCode() {
-    let n = members.length + 1;
-    while (members.some((m) => m.code === "M" + String(n).padStart(8, "0"))) n++;
+    // 削除済み利用者の番号を再利用しない（古いカードが別人として読まれるため、履歴の番号も避ける）
+    const used = new Set([...members.map((m) => m.code), ...loans.map((l) => l.memberCode)].filter(Boolean));
+    let n = 1;
+    while (used.has("M" + String(n).padStart(8, "0"))) n++;
     return "M" + String(n).padStart(8, "0");
   }
   function issueBarcodeValue() {
@@ -1354,40 +1496,156 @@ tr.prod-drag-over {
     return code;
   }
 
-  async function doLoan(member, itemList, via) {
-    const created = [];
-    for (const item of itemList) {
-      const loan = {
+  function dedupeItems(itemList) {
+    const seen = new Set(); const out = [];
+    (itemList || []).forEach((i) => { if (i && !seen.has(i.id)) { seen.add(i.id); out.push(i); } });
+    return out;
+  }
+  // 貸出。複数端末で同時に貸しても二重貸出・上限超過にならないよう、
+  // Firestoreではトランザクション内で最新状態を読み直して判定する。
+  async function doLoan(member, itemList, via, opts) {
+    opts = opts || {};
+    const list = dedupeItems(itemList);
+    if (DEMO_MODE) {
+      refreshDemo();
+      const m = member && memberById(member.id);
+      const fresh = list.map((i) => itemById(i.id));
+      if (fresh.some((i) => !i)) throw userError("物品が削除されています。画面を更新して確認してください。");
+      const err = validateLoan(m, fresh);
+      if (err) throw userError(err);
+      if (!opts.allowOverdue && activeLoansForMember(m.id).some(isOverdue)) {
+        throw userError(via === "self" ? "返却期限を過ぎているものがあるため、新しく借りられません。スタッフにお声がけください。" : "延滞中の物品があります。もう一度確認してください。");
+      }
+      const created = fresh.map((item) => ({
         id: uid(), itemId: item.id, itemName: item.name, barcode: item.barcode || "",
-        memberId: member.id, memberName: member.name, memberCode: member.code || "",
+        memberId: m.id, memberName: m.name, memberCode: m.code || "",
         loanedAt: nowIso(), dueAt: addDays(nowIso(), loanDaysFor(item)),
         returnedAt: "", status: "active", via: via || "staff", createdAt: nowIso()
-      };
-      await saveRecord("loans", loan);
-      created.push(loan);
+      }));
+      loans.push(...created);
+      try { persistDemo(); } catch (e) {
+        loans = loans.filter((l) => !created.includes(l));
+        handleWriteError(e); throw e;
+      }
+      return created;
     }
-    return created;
+    const loanIds = list.map(() => uid());
+    const loanedAt = nowIso();
+    try {
+      const created = await fb.fns.runTransaction(fb.db, async (t) => {
+        const { query, where } = fb.fns;
+        const memberSnap = await t.get(userDoc("members", member.id));
+        if (!memberSnap.exists()) throw userError("利用者が削除されています。画面を更新して確認してください。");
+        const m = Object.assign({}, memberSnap.data(), { id: memberSnap.id });
+        const settingsSnap = await t.get(userDoc("settings", "main"));
+        const freshSettings = settingsSnap.exists() ? sanitizeSettings(settingsSnap.data()) : settings;
+        const freshItems = [];
+        for (const item of list) {
+          const snap = await t.get(userDoc("items", item.id));
+          if (!snap.exists()) throw userError("物品が削除されています。画面を更新して確認してください。");
+          freshItems.push(Object.assign({}, snap.data(), { id: snap.id }));
+        }
+        const memberActiveSnap = await t.get(query(userCol("loans"), where("memberId", "==", m.id), where("status", "==", "active")));
+        const memberActive = memberActiveSnap.docs.map((d) => Object.assign({}, d.data(), { id: d.id }));
+        for (const item of freshItems) {
+          const claim = await t.get(userDoc("activeLoans", item.id));
+          if (claim.exists()) throw userError("「" + item.name + "」はすでに貸出中です。");
+          const legacy = await t.get(query(userCol("loans"), where("itemId", "==", item.id), where("status", "==", "active")));
+          if (!legacy.empty) throw userError("「" + item.name + "」はすでに貸出中です。");
+        }
+        if (m.expires) {
+          const exp = new Date(m.expires);
+          if (isNaN(exp)) throw userError("会員有効期限が正しく登録されていません。");
+          if (exp < new Date(new Date().toDateString())) throw userError("会員有効期限が切れています。");
+        }
+        const notLendable = freshItems.filter((i) => i.manualStatus);
+        if (notLendable.length) throw userError("貸出できない物品が含まれています：" + notLendable.map((i) => i.name + "（" + (MANUAL_STATUS_LABEL[i.manualStatus] || i.manualStatus) + "）").join("、"));
+        if (memberActive.length + freshItems.length > freshSettings.loanLimit) {
+          throw userError("貸出上限（" + freshSettings.loanLimit + "点）を超えます。現在" + memberActive.length + "点貸出中です。");
+        }
+        if (!opts.allowOverdue && memberActive.some(isOverdue)) {
+          throw userError(via === "self" ? "返却期限を過ぎているものがあるため、新しく借りられません。スタッフにお声がけください。" : "延滞中の物品があります。もう一度確認してください。");
+        }
+        const made = freshItems.map((item, i) => ({
+          id: loanIds[i], itemId: item.id, itemName: item.name, barcode: item.barcode || "",
+          memberId: m.id, memberName: m.name, memberCode: m.code || "",
+          loanedAt, dueAt: addDays(loanedAt, Number(item.loanDays) > 0 ? Number(item.loanDays) : freshSettings.loanDays),
+          returnedAt: "", status: "active", via: via || "staff", createdAt: loanedAt
+        }));
+        made.forEach((loan) => {
+          t.set(userDoc("loans", loan.id), loan);
+          t.set(userDoc("activeLoans", loan.itemId), { itemId: loan.itemId, loanId: loan.id, memberId: loan.memberId });
+        });
+        return made;
+      });
+      created.forEach((loan) => { if (!loans.some((l) => l.id === loan.id)) loans.push(loan); });
+      return created;
+    } catch (e) {
+      if (e && e.userMessage) throw e;
+      handleWriteError(e); throw e;
+    }
   }
   async function doReturn(itemList) {
-    const done = [];
-    for (const item of itemList) {
-      const loan = activeLoanForItem(item.id);
-      if (!loan) continue;
-      const updated = Object.assign({}, loan, { status: "returned", returnedAt: nowIso() });
-      await saveRecord("loans", updated);
-      done.push(updated);
+    const list = dedupeItems(itemList);
+    if (DEMO_MODE) {
+      refreshDemo();
+      const targets = list.map((item) => activeLoanForItem(item.id));
+      if (targets.some((l) => !l)) throw userError("貸出中ではない物品が含まれています。画面を更新して確認してください。");
+      const returnedAt = nowIso();
+      const prev = targets.map((l) => Object.assign({}, l));
+      const done = targets.map((l) => Object.assign({}, l, { status: "returned", returnedAt }));
+      done.forEach((d) => { const i = loans.findIndex((l) => l.id === d.id); if (i >= 0) loans[i] = d; });
+      try { persistDemo(); } catch (e) {
+        prev.forEach((pr) => { const i = loans.findIndex((l) => l.id === pr.id); if (i >= 0) loans[i] = pr; });
+        handleWriteError(e); throw e;
+      }
+      return done;
     }
-    return done;
+    const returnedAt = nowIso();
+    try {
+      const done = await fb.fns.runTransaction(fb.db, async (t) => {
+        const { query, where } = fb.fns;
+        const made = [];
+        for (const item of list) {
+          const claim = await t.get(userDoc("activeLoans", item.id));
+          let loan = null;
+          if (claim.exists() && claim.data().loanId) {
+            const snap = await t.get(userDoc("loans", claim.data().loanId));
+            if (snap.exists() && snap.data().status === "active") loan = Object.assign({}, snap.data(), { id: snap.id });
+          }
+          if (!loan) {
+            const legacy = await t.get(query(userCol("loans"), where("itemId", "==", item.id), where("status", "==", "active")));
+            if (!legacy.empty) loan = Object.assign({}, legacy.docs[0].data(), { id: legacy.docs[0].id });
+          }
+          if (!loan) throw userError("「" + item.name + "」は貸出中ではありません。すでに返却されている可能性があります。");
+          const updated = Object.assign({}, loan, { status: "returned", returnedAt });
+          t.set(userDoc("loans", loan.id), updated);
+          t.delete(userDoc("activeLoans", item.id));
+          made.push(updated);
+        }
+        return made;
+      });
+      done.forEach((d) => { const i = loans.findIndex((l) => l.id === d.id); if (i >= 0) loans[i] = d; });
+      return done;
+    } catch (e) {
+      if (e && e.userMessage) throw e;
+      handleWriteError(e); throw e;
+    }
   }
   function validateLoan(member, itemList) {
     if (!member) return "利用者が選択されていません。";
     if (!itemList.length) return "物品が選択されていません。";
-    if (member.expires && new Date(member.expires) < new Date(new Date().toDateString())) return "会員有効期限が切れています。";
+    if (member.expires) {
+      const exp = new Date(member.expires);
+      if (isNaN(exp)) return "会員有効期限が正しく登録されていません。";
+      if (exp < new Date(new Date().toDateString())) return "会員有効期限が切れています。";
+    }
     const notLendable = itemList.filter((i) => !itemStatus(i).lendable);
     if (notLendable.length) return "貸出できない物品が含まれています：" + notLendable.map((i) => i.name + "（" + itemStatus(i).label + "）").join("、");
+    const limit = Number(settings.loanLimit) >= 1 ? Number(settings.loanLimit) : 5;
     const current = activeLoansForMember(member.id).length;
-    if (current + itemList.length > Number(settings.loanLimit || 5)) {
-      return "貸出上限（" + settings.loanLimit + "点）を超えます。現在" + current + "点貸出中です。";
+    if (current + dedupeItems(itemList).length > limit) {
+      return "貸出上限（" + limit + "点）を超えます。現在" + current + "点貸出中です。";
     }
     return "";
   }
@@ -1410,7 +1668,7 @@ tr.prod-drag-over {
     const cats = ["すべて", ...new Set(items.map((i) => i.category).filter(Boolean))];
     if (!cats.includes(currentCategory)) currentCategory = "すべて";
     $("category-tabs").innerHTML = cats.map((c) =>
-      `<button type="button" class="${c === currentCategory ? "primary" : ""}" onclick="setCategory('${esc(c)}')">${esc(c)}</button>`).join("");
+      `<button type="button" class="${c === currentCategory ? "primary" : ""}" onclick="setCategory(${arg(c)})">${esc(c)}</button>`).join("");
   }
   function setCategory(c) { currentCategory = c; renderCategoryTabs(); renderItemGrid(); }
   function renderItemGrid() {
@@ -1420,9 +1678,9 @@ tr.prod-drag-over {
     $("item-grid").innerHTML = list.length ? list.map((item) => {
       const st = itemStatus(item);
       const selected = staffCart.includes(item.id);
-      return `<button type="button" class="product-btn" style="${selected ? "background:var(--fg);color:var(--bg);" : ""}" onclick="toggleStaffCart('${item.id}')">
+      return `<button type="button" class="product-btn" style="${selected ? "background:var(--fg);color:var(--bg);" : ""}" onclick="toggleStaffCart(${arg(item.id)})">
         <span class="p-name">${esc(item.name)}</span>
-        <span class="p-bottom"><span class="status-chip ${st.cls}">${st.label}</span><span class="p-stock">${esc(item.location || "")}</span></span>
+        <span class="p-bottom"><span class="status-chip ${st.cls}">${esc(st.label)}</span><span class="p-stock">${esc(item.location || "")}</span></span>
       </button>`;
     }).join("") : `<p style="padding:16px;">物品が登録されていません。メニューの「物品」から登録してください。</p>`;
   }
@@ -1443,7 +1701,7 @@ tr.prod-drag-over {
       const overdue = active.filter(isOverdue).length;
       $("staff-member-status").innerHTML = `<strong>${esc(member.name)}</strong>（${esc(member.code)}）貸出中 ${active.length}点` +
         (overdue ? ` <span style="color:var(--red);font-weight:bold;">延滞 ${overdue}件</span>` : "") +
-        ` <button type="button" style="padding:2px 8px;font-size:12px;" onclick="openMemberDetail('${member.id}')">詳細・履歴</button>`;
+        ` <button type="button" style="padding:2px 8px;font-size:12px;" onclick="openMemberDetail(${arg(member.id)})">詳細・履歴</button>`;
     } else {
       $("staff-member-status").textContent = "利用者が選択されていません（返却のみの場合は不要）";
     }
@@ -1453,10 +1711,10 @@ tr.prod-drag-over {
       const sub = st.loan ? `${esc(st.loan.memberName)} さんへ貸出中・返却予定 ${fmtDate(st.loan.dueAt)}` : esc(item.barcode || "");
       return `<div class="cart-item">
         <div class="cart-item-info">
-          <div class="cart-item-title">${esc(item.name)} <span class="status-chip ${st.cls}">${st.label}</span></div>
+          <div class="cart-item-title">${esc(item.name)} <span class="status-chip ${st.cls}">${esc(st.label)}</span></div>
           <div class="cart-item-sub">${sub}</div>
         </div>
-        <div class="cart-item-actions"><button type="button" onclick="toggleStaffCart('${item.id}')">外す</button></div>
+        <div class="cart-item-actions"><button type="button" onclick="toggleStaffCart(${arg(item.id)})">外す</button></div>
       </div>`;
     }).join("") : `<p style="padding:16px;color:var(--dark-gray);">物品を選んでください</p>`;
     $("staff-cart-count").textContent = list.length + "点";
@@ -1467,34 +1725,40 @@ tr.prod-drag-over {
   function searchStaffMember() {
     const q = $("staff-member-search").value.trim();
     if (!q) return;
-    const found = findMemberByCode(q) || members.find((m) => m.name.includes(q) || (m.kana || "").includes(q));
+    const found = findMemberByCode(q) || members.find((m) => String(m.name || "").includes(q) || String(m.kana || "").includes(q));
     if (!found) { toast("利用者が見つかりませんでした。"); return; }
     staffMemberId = found.id;
     renderStaffCart();
   }
   async function confirmStaffLoan() {
+    if (!ensureReady()) return;
+    refreshDemo();
     const member = staffMemberId ? memberById(staffMemberId) : null;
     const list = staffCart.map(itemById).filter(Boolean);
+    if (list.length !== staffCart.length) { toast("選択中の物品が削除されています。選び直してください。"); staffCart = list.map((i) => i.id); renderAll(); return; }
     const err = validateLoan(member, list);
     if (err) { toast(err); return; }
     const overdue = activeLoansForMember(member.id).filter(isOverdue);
     if (overdue.length && !confirm(member.name + " さんは延滞中の物品が" + overdue.length + "件あります。貸出を続けますか？")) return;
     try {
-      const created = await doLoan(member, list, "staff");
+      const created = await doLoan(member, list, "staff", { allowOverdue: overdue.length > 0 });
       toast(member.name + " さんへ" + created.length + "点貸し出しました。返却予定日は" + fmtDate(created[created.length - 1].dueAt) + "です。");
       clearStaffCart(); renderAll();
-    } catch (e) { /* 保存失敗は通知済み */ }
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); renderAll(); }
   }
   async function confirmStaffReturn() {
+    if (!ensureReady()) return;
+    refreshDemo();
     const list = staffCart.map(itemById).filter(Boolean);
     if (!list.length) { toast("物品が選択されていません。"); return; }
+    if (list.length !== staffCart.length) { toast("選択中の物品が削除されています。選び直してください。"); staffCart = list.map((i) => i.id); renderAll(); return; }
     const notOut = list.filter((i) => !activeLoanForItem(i.id));
     if (notOut.length) { toast("貸出中ではない物品が含まれています：" + notOut.map((i) => i.name).join("、")); return; }
     try {
       const done = await doReturn(list);
       toast(done.length + "点の返却を受け付けました。");
       clearStaffCart(); renderAll();
-    } catch (e) { /* 保存失敗は通知済み */ }
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); renderAll(); }
   }
 
   // ==========================================================================
@@ -1517,10 +1781,10 @@ tr.prod-drag-over {
     $("item-table-body").innerHTML = list.length ? list.map((item) => {
       const st = itemStatus(item);
       return `<tr>
-        <td><a href="#" class="member-code-link" onclick="openItemDetail('${item.id}');return false;">${esc(item.name)}</a></td>
+        <td><a href="#" class="member-code-link" onclick="openItemDetail(${arg(item.id)});return false;">${esc(item.name)}</a></td>
         <td>${esc(item.barcode || "-")}</td><td>${esc(item.category || "-")}</td>
-        <td><span class="status-chip ${st.cls}">${st.label}</span></td>
-        <td><button type="button" style="padding:4px 10px;font-size:13px;" onclick="openItemEdit('${item.id}')">編集</button></td>
+        <td><span class="status-chip ${st.cls}">${esc(st.label)}</span></td>
+        <td><button type="button" style="padding:4px 10px;font-size:13px;" onclick="openItemEdit(${arg(item.id)})">編集</button></td>
       </tr>`;
     }).join("") : `<tr><td colspan="5">物品がありません</td></tr>`;
   }
@@ -1532,10 +1796,10 @@ tr.prod-drag-over {
       const active = activeLoansForMember(m.id);
       const overdue = active.filter(isOverdue).length;
       return `<tr>
-        <td><a href="#" class="member-code-link" onclick="openMemberDetail('${m.id}');return false;">${esc(m.name)}</a></td>
+        <td><a href="#" class="member-code-link" onclick="openMemberDetail(${arg(m.id)});return false;">${esc(m.name)}</a></td>
         <td>${esc(m.code || "-")}</td><td>${esc(m.phone || "-")}</td>
         <td>${active.length}点${overdue ? ` <span style="color:var(--red);font-weight:bold;">延滞${overdue}</span>` : ""}</td>
-        <td><button type="button" style="padding:4px 10px;font-size:13px;" onclick="openMemberEdit('${m.id}')">編集</button></td>
+        <td><button type="button" style="padding:4px 10px;font-size:13px;" onclick="openMemberEdit(${arg(m.id)})">編集</button></td>
       </tr>`;
     }).join("") : `<tr><td colspan="5">利用者がいません</td></tr>`;
   }
@@ -1553,8 +1817,8 @@ tr.prod-drag-over {
     }).sort((a, b) => String(b.loanedAt).localeCompare(String(a.loanedAt)));
     $("loan-table-body").innerHTML = list.length ? list.map((l) => `<tr>
       <td>${fmtDateTime(l.loanedAt)}</td>
-      <td><a href="#" class="member-code-link" onclick="openItemDetail('${l.itemId}');return false;">${esc(l.itemName)}</a></td>
-      <td><a href="#" class="member-code-link" onclick="openMemberDetail('${l.memberId}');return false;">${esc(l.memberName)}</a></td>
+      <td><a href="#" class="member-code-link" onclick="openItemDetail(${arg(l.itemId)});return false;">${esc(l.itemName)}</a></td>
+      <td><a href="#" class="member-code-link" onclick="openMemberDetail(${arg(l.memberId)});return false;">${esc(l.memberName)}</a></td>
       <td>${fmtDate(l.dueAt)}</td><td>${l.returnedAt ? fmtDateTime(l.returnedAt) : "-"}</td>
       <td>${loanStatusCell(l)}</td>
     </tr>`).join("") : `<tr><td colspan="6">貸出履歴がありません</td></tr>`;
@@ -1570,6 +1834,103 @@ tr.prod-drag-over {
         <td style="color:var(--red);font-weight:bold;">${overdueDays(l)}日</td>
       </tr>`;
     }).join("") : `<tr><td colspan="5">延滞中の物品はありません</td></tr>`;
+  }
+
+  // ---- 物品・利用者の保存／削除（重複防止つき） ----
+  // バーコード・会員番号・電話番号は索引ドキュメントで一意性を守り、
+  // 複数端末で同時に登録しても重複しないようにする。
+  async function saveItemRecord(record, isNew) {
+    if (DEMO_MODE) { await saveRecord("items", record); return; }
+    try {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const { query, where } = fb.fns;
+        const existingSnap = await t.get(userDoc("items", record.id));
+        if (!isNew && !existingSnap.exists()) throw userError("この物品は削除されています。画面を更新して確認してください。");
+        const existing = existingSnap.exists() ? existingSnap.data() : null;
+        if (existing) {
+          const claim = await t.get(userDoc("activeLoans", record.id));
+          const legacy = claim.exists() ? null : await t.get(query(userCol("loans"), where("itemId", "==", record.id), where("status", "==", "active")));
+          if (claim.exists() || (legacy && !legacy.empty)) {
+            if ((existing.barcode || "") !== (record.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
+            if ((existing.manualStatus || "") !== (record.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
+          }
+        }
+        if (record.barcode) {
+          const idx = await t.get(userDoc("barcodes", indexDocId("b", record.barcode)));
+          if (idx.exists() && idx.data().ownerId !== record.id) throw userError("そのバーコードは別の物品に使われています。");
+          const dup = await t.get(query(userCol("items"), where("barcode", "==", record.barcode)));
+          if (dup.docs.some((d) => d.id !== record.id)) throw userError("そのバーコードは別の物品に使われています。");
+        }
+        t.set(userDoc("items", record.id), record);
+        if (existing && existing.barcode && existing.barcode !== record.barcode) t.delete(userDoc("barcodes", indexDocId("b", existing.barcode)));
+        if (record.barcode) t.set(userDoc("barcodes", indexDocId("b", record.barcode)), { ownerId: record.id, value: record.barcode });
+      });
+      const i = items.findIndex((r) => r.id === record.id);
+      if (i >= 0) items[i] = record; else items.push(record);
+    } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
+  }
+  async function deleteItemRecord(id) {
+    if (DEMO_MODE) { await removeRecord("items", id); return; }
+    try {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const { query, where } = fb.fns;
+        const snap = await t.get(userDoc("items", id));
+        if (!snap.exists()) return;
+        const claim = await t.get(userDoc("activeLoans", id));
+        const legacy = claim.exists() ? null : await t.get(query(userCol("loans"), where("itemId", "==", id), where("status", "==", "active")));
+        if (claim.exists() || (legacy && !legacy.empty)) throw userError("貸出中の物品は削除できません。先に返却してください。");
+        t.delete(userDoc("items", id));
+        if (snap.data().barcode) t.delete(userDoc("barcodes", indexDocId("b", snap.data().barcode)));
+      });
+      items = items.filter((r) => r.id !== id);
+    } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
+  }
+  async function saveMemberRecord(record, isNew) {
+    if (DEMO_MODE) { await saveRecord("members", record); return; }
+    try {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const { query, where } = fb.fns;
+        const existingSnap = await t.get(userDoc("members", record.id));
+        if (!isNew && !existingSnap.exists()) throw userError("この利用者は削除されています。画面を更新して確認してください。");
+        const existing = existingSnap.exists() ? existingSnap.data() : null;
+        if (record.code) {
+          const idx = await t.get(userDoc("memberCodes", indexDocId("m", record.code)));
+          if (idx.exists() && idx.data().ownerId !== record.id) throw userError("その会員番号は別の利用者に使われています。");
+          const dup = await t.get(query(userCol("members"), where("code", "==", record.code)));
+          if (dup.docs.some((d) => d.id !== record.id)) throw userError("その会員番号は別の利用者に使われています。");
+        }
+        const phone = normalizePhone(record.phone);
+        if (phone) {
+          const idx = await t.get(userDoc("memberPhones", indexDocId("p", phone)));
+          if (idx.exists() && idx.data().ownerId !== record.id) throw userError("その電話番号はすでに登録されています。");
+        }
+        t.set(userDoc("members", record.id), record);
+        if (existing && existing.code && existing.code !== record.code) t.delete(userDoc("memberCodes", indexDocId("m", existing.code)));
+        if (record.code) t.set(userDoc("memberCodes", indexDocId("m", record.code)), { ownerId: record.id, value: record.code });
+        const oldPhone = existing ? normalizePhone(existing.phone) : "";
+        if (oldPhone && oldPhone !== phone) t.delete(userDoc("memberPhones", indexDocId("p", oldPhone)));
+        if (phone) t.set(userDoc("memberPhones", indexDocId("p", phone)), { ownerId: record.id, value: phone });
+      });
+      const i = members.findIndex((r) => r.id === record.id);
+      if (i >= 0) members[i] = record; else members.push(record);
+    } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
+  }
+  async function deleteMemberRecord(id) {
+    if (DEMO_MODE) { await removeRecord("members", id); return; }
+    try {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const { query, where } = fb.fns;
+        const snap = await t.get(userDoc("members", id));
+        if (!snap.exists()) return;
+        const active = await t.get(query(userCol("loans"), where("memberId", "==", id), where("status", "==", "active")));
+        if (!active.empty) throw userError("貸出中の物品がある利用者は削除できません。");
+        t.delete(userDoc("members", id));
+        if (snap.data().code) t.delete(userDoc("memberCodes", indexDocId("m", snap.data().code)));
+        const phone = normalizePhone(snap.data().phone);
+        if (phone) t.delete(userDoc("memberPhones", indexDocId("p", phone)));
+      });
+      members = members.filter((r) => r.id !== id);
+    } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
 
   // ---- 物品 登録・編集・詳細 ----
@@ -1609,57 +1970,78 @@ tr.prod-drag-over {
     toast("バーコードを発行しました。保存すると物品に紐づきます。");
   }
   async function saveItem() {
+    if (!ensureReady()) return;
+    refreshDemo();
     const name = $("item-name").value.trim();
     if (!name) { toast("物品名を入力してください。"); return; }
     const barcode = $("item-barcode").value.trim();
+    const isNew = !$("item-id").value;
     const id = $("item-id").value || uid();
     if (barcode && items.some((i) => i.barcode === barcode && i.id !== id)) {
       toast("そのバーコードは別の物品に使われています。"); return;
     }
+    const loanDaysRaw = $("item-loan-days").value.trim();
+    if (loanDaysRaw && (!Number.isInteger(Number(loanDaysRaw)) || Number(loanDaysRaw) < 1)) {
+      toast("貸出期間は1以上の整数（日）で入力してください。"); return;
+    }
     const existing = itemById(id);
+    if (!isNew && !existing) { toast("この物品は削除されています。画面を更新して確認してください。"); return; }
+    if (existing && activeLoanForItem(id)) {
+      if ((existing.barcode || "") !== barcode) { toast("貸出中の物品のバーコードは変更できません。先に返却してください。"); return; }
+      if ((existing.manualStatus || "") !== $("item-manual-status").value) { toast("貸出中の物品の状態は変更できません。先に返却してください。"); return; }
+    }
     const record = {
       id, name, category: $("item-category").value.trim(), barcode,
       location: $("item-location").value.trim(),
-      loanDays: $("item-loan-days").value ? Number($("item-loan-days").value) : "",
+      loanDays: loanDaysRaw ? Number(loanDaysRaw) : "",
       manualStatus: $("item-manual-status").value,
       author: $("item-author").value.trim(), note: $("item-note").value.trim(),
       createdAt: existing ? existing.createdAt : nowIso()
     };
     try {
-      await saveRecord("items", record);
+      await saveItemRecord(record, isNew);
       closeModal("item-edit-modal");
       toast("物品を保存しました。");
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
   async function deleteItem() {
+    if (!ensureReady()) return;
+    refreshDemo();
     const id = $("item-id").value;
     const item = itemById(id);
     if (!item) return;
     if (activeLoanForItem(id)) { toast("貸出中の物品は削除できません。先に返却してください。"); return; }
     if (!confirm("「" + item.name + "」を削除しますか？貸出履歴は残ります。")) return;
     try {
-      await removeRecord("items", id);
+      await deleteItemRecord(id);
       staffCart = staffCart.filter((x) => x !== id);
       closeModal("item-edit-modal");
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
   function printItemLabel() {
     const code = $("item-barcode").value.trim();
     if (!code) { toast("先にバーコードを読み取るか発行してください。"); return; }
     printLabelHtml($("item-name").value.trim(), code);
   }
+  function printAreaHtml(html, afterDraw) {
+    const area = $("print-area");
+    area.innerHTML = html;
+    area.classList.remove("hidden");
+    if (afterDraw) afterDraw();
+    // 印刷プレビューが開く前に消してしまわないよう、印刷終了後に片付ける
+    const done = () => { area.classList.add("hidden"); area.innerHTML = ""; };
+    if (window.addEventListener) window.addEventListener("afterprint", done, { once: true });
+    window.print();
+  }
   function printLabelHtml(name, code) {
-    $("print-area").innerHTML = `<div class="label-print-box">
+    if (!window.JsBarcode) { toast("バーコードを描画できませんでした。通信状況を確認して再読み込みしてください。"); return; }
+    printAreaHtml(`<div class="label-print-box">
       <div style="font-weight:bold;">${esc(name)}</div>
       <svg id="print-barcode-svg"></svg>
       <div>${esc(code)}</div>
-    </div>`;
-    $("print-area").classList.remove("hidden");
-    drawBarcode("#print-barcode-svg", code);
-    window.print();
-    setTimeout(() => $("print-area").classList.add("hidden"), 500);
+    </div>`, () => drawBarcode("#print-barcode-svg", code));
   }
   function openItemDetail(id) {
     const item = itemById(id);
@@ -1669,7 +2051,7 @@ tr.prod-drag-over {
     $("detail-title").textContent = item.name;
     $("detail-body").innerHTML = `
       <div class="member-stat-grid">
-        <div class="member-stat"><div class="member-stat-label">状態</div><div class="member-stat-value">${st.label}</div></div>
+        <div class="member-stat"><div class="member-stat-label">状態</div><div class="member-stat-value">${esc(st.label)}</div></div>
         <div class="member-stat"><div class="member-stat-label">カテゴリ</div><div class="member-stat-value">${esc(item.category || "-")}</div></div>
         <div class="member-stat"><div class="member-stat-label">保管場所</div><div class="member-stat-value">${esc(item.location || "-")}</div></div>
         <div class="member-stat"><div class="member-stat-label">貸出回数</div><div class="member-stat-value">${history.length}回</div></div>
@@ -1677,8 +2059,8 @@ tr.prod-drag-over {
       ${st.loan ? `<p style="margin:10px 0;">貸出先：<strong>${esc(st.loan.memberName)}</strong> さん（返却予定 ${fmtDate(st.loan.dueAt)}）</p>` : ""}
       ${item.barcode ? `<div class="label-print-box"><div style="font-weight:bold;">${esc(item.name)}</div><svg id="detail-barcode-svg"></svg><div>${esc(item.barcode)}</div></div>` : ""}
       <div class="feature-actions">
-        <button type="button" onclick="closeModal('detail-modal');openItemEdit('${item.id}')">編集</button>
-        ${item.barcode ? `<button type="button" onclick="printLabelHtml('${esc(item.name)}','${esc(item.barcode)}')">バーコードラベル印刷</button>` : ""}
+        <button type="button" onclick="closeModal('detail-modal');openItemEdit(${arg(item.id)})">編集</button>
+        ${item.barcode ? `<button type="button" onclick="printLabelHtml(${arg(item.name)},${arg(item.barcode)})">バーコードラベル印刷</button>` : ""}
       </div>
       <h3 style="margin:16px 0 8px;">貸出履歴</h3>
       <div class="member-table-wrap"><table>
@@ -1707,36 +2089,51 @@ tr.prod-drag-over {
     openModal("member-edit-modal");
   }
   async function saveMember() {
+    if (!ensureReady()) return;
+    refreshDemo();
     const name = $("member-name").value.trim();
     if (!name) { toast("氏名を入力してください。"); return; }
+    const isNew = !$("member-id").value;
     const id = $("member-id").value || uid();
     const existing = memberById(id);
+    if (!isNew && !existing) { toast("この利用者は削除されています。画面を更新して確認してください。"); return; }
+    const code = $("member-code").value.trim() || nextMemberCode();
+    if (members.some((m) => m.code === code && m.id !== id)) { toast("その会員番号は別の利用者に使われています。"); return; }
+    if ((!existing || existing.code !== code) && loans.some((l) => l.memberCode === code && l.memberId !== id)) {
+      toast("その会員番号は過去の貸出履歴で使われています。別の番号にしてください。"); return;
+    }
+    const phone = $("member-phone").value.trim();
+    if (phone && members.some((m) => m.id !== id && normalizePhone(m.phone) === normalizePhone(phone))) {
+      toast("その電話番号はすでに登録されています。"); return;
+    }
     const record = {
       id, name, kana: $("member-kana").value.trim(), address: $("member-address").value.trim(),
-      phone: $("member-phone").value.trim(), email: $("member-email").value.trim(),
-      birthdate: $("member-birthdate").value, code: $("member-code").value.trim() || nextMemberCode(),
+      phone, email: $("member-email").value.trim(),
+      birthdate: $("member-birthdate").value, code,
       expires: $("member-expires").value, note: $("member-note").value.trim(),
       createdAt: existing ? existing.createdAt : nowIso()
     };
     try {
-      await saveRecord("members", record);
+      await saveMemberRecord(record, isNew);
       closeModal("member-edit-modal");
       toast("利用者を保存しました。");
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
   async function deleteMember() {
+    if (!ensureReady()) return;
+    refreshDemo();
     const id = $("member-id").value;
     const m = memberById(id);
     if (!m) return;
     if (activeLoansForMember(id).length) { toast("貸出中の物品がある利用者は削除できません。"); return; }
     if (!confirm("「" + m.name + "」を削除しますか？貸出履歴は残ります。")) return;
     try {
-      await removeRecord("members", id);
+      await deleteMemberRecord(id);
       if (staffMemberId === id) staffMemberId = null;
       closeModal("member-edit-modal");
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
   function memberCardHtml(m, prefix) {
     return `<div class="member-card-print">
@@ -1758,11 +2155,9 @@ tr.prod-drag-over {
   function printMemberCard(id) {
     const m = memberById(id);
     if (!m) return;
-    $("print-area").innerHTML = memberCardHtml(m, "print-card");
-    $("print-area").classList.remove("hidden");
-    drawMemberCard(m, "print-card");
-    window.print();
-    setTimeout(() => $("print-area").classList.add("hidden"), 500);
+    if (!window.QRCode && !window.JsBarcode) { toast("カードを描画できませんでした。通信状況を確認して再読み込みしてください。"); return; }
+    if (!window.QRCode || !window.JsBarcode) toast("カードの一部を描画できませんでした。通信状況を確認してください。");
+    printAreaHtml(memberCardHtml(m, "print-card"), () => drawMemberCard(m, "print-card"));
   }
   function openMemberDetail(id) {
     const m = memberById(id);
@@ -1780,8 +2175,8 @@ tr.prod-drag-over {
       <p style="margin:10px 0;">住所：${esc(m.address || "-")}${m.email ? "<br>メール：" + esc(m.email) : ""}${m.note ? "<br>メモ：" + esc(m.note) : ""}</p>
       ${memberCardHtml(m, "detail-card")}
       <div class="feature-actions">
-        <button type="button" onclick="closeModal('detail-modal');openMemberEdit('${m.id}')">編集</button>
-        <button type="button" onclick="printMemberCard('${m.id}')">カード印刷</button>
+        <button type="button" onclick="closeModal('detail-modal');openMemberEdit(${arg(m.id)})">編集</button>
+        <button type="button" onclick="printMemberCard(${arg(m.id)})">カード印刷</button>
       </div>
       <h3 style="margin:16px 0 8px;">借りたもの（履歴）</h3>
       <div class="member-table-wrap"><table>
@@ -1804,13 +2199,19 @@ tr.prod-drag-over {
     $("firestore-rules-text").value = FIRESTORE_RULES;
   }
   async function saveSettings() {
+    if (!ensureReady()) return;
+    refreshDemo();
+    const loanDays = Number($("set-loan-days").value);
+    const loanLimit = Number($("set-loan-limit").value);
+    if (!Number.isInteger(loanDays) || loanDays < 1) { toast("標準貸出期間は1以上の整数（日）で入力してください。"); return; }
+    if (!Number.isInteger(loanLimit) || loanLimit < 1) { toast("貸出上限は1以上の整数（点）で入力してください。"); return; }
+    const prev = settings;
     settings = {
       facilityName: $("set-facility-name").value.trim() || "図書館",
-      loanDays: Math.max(1, Number($("set-loan-days").value) || 14),
-      loanLimit: Math.max(1, Number($("set-loan-limit").value) || 5),
+      loanDays, loanLimit,
       selfPasscode: $("set-self-passcode").value.trim()
     };
-    try { await saveSettingsRecord(); toast("設定を保存しました。"); renderAll(); } catch (e) {}
+    try { await saveSettingsRecord(prev); toast("設定を保存しました。"); renderAll(); } catch (e) {}
   }
   function downloadFile(name, text, type) {
     const a = document.createElement("a");
@@ -1823,21 +2224,128 @@ tr.prod-drag-over {
     downloadFile("rapilibrary-backup-" + fmtDate(nowIso()).replace(/\//g, "-") + ".json",
       JSON.stringify({ app: "rapilibrary", version: APP_VERSION, exportedAt: nowIso(), items, members, loans, settings }, null, 2));
   }
+  function validateBackup(data) {
+    if (!data || typeof data !== "object") throw userError("バックアップファイルの形式が正しくありません。");
+    if (data.app && data.app !== "rapilibrary") throw userError("らぴライブラリのバックアップファイルではありません。");
+    if (!Array.isArray(data.items) || !Array.isArray(data.members) || !Array.isArray(data.loans)) {
+      throw userError("バックアップファイルの形式が正しくありません。");
+    }
+    const checkRecords = (list, label) => {
+      const ids = new Set();
+      list.forEach((r) => {
+        if (!r || typeof r !== "object" || r.id === undefined || r.id === null || String(r.id) === "") {
+          throw userError(label + "にIDのない記録が含まれています。取り込みを中止しました。");
+        }
+        if (ids.has(String(r.id))) throw userError(label + "に同じIDの記録が重複しています。取り込みを中止しました。");
+        ids.add(String(r.id));
+      });
+      return list.map((r) => Object.assign({}, r, { id: String(r.id) }));
+    };
+    const itemsIn = checkRecords(data.items, "物品");
+    const membersIn = checkRecords(data.members, "利用者");
+    const loansIn = checkRecords(data.loans, "貸出履歴");
+    const seenBarcode = new Map();
+    itemsIn.forEach((i) => {
+      if (!i.barcode) return;
+      if (seenBarcode.has(i.barcode) && seenBarcode.get(i.barcode) !== i.id) throw userError("バーコード「" + i.barcode + "」が重複しています。取り込みを中止しました。");
+      seenBarcode.set(i.barcode, i.id);
+      const cur = items.find((x) => x.barcode === i.barcode && x.id !== i.id);
+      if (cur) throw userError("バーコード「" + i.barcode + "」は現在の別の物品に使われています。取り込みを中止しました。");
+    });
+    const seenCode = new Map(); const seenPhone = new Map();
+    membersIn.forEach((m) => {
+      if (m.code) {
+        if (seenCode.has(m.code) && seenCode.get(m.code) !== m.id) throw userError("会員番号「" + m.code + "」が重複しています。取り込みを中止しました。");
+        seenCode.set(m.code, m.id);
+        if (members.some((x) => x.code === m.code && x.id !== m.id)) throw userError("会員番号「" + m.code + "」は現在の別の利用者に使われています。取り込みを中止しました。");
+      }
+      const ph = normalizePhone(m.phone);
+      if (ph) {
+        if (seenPhone.has(ph) && seenPhone.get(ph) !== m.id) throw userError("電話番号が重複しています。取り込みを中止しました。");
+        seenPhone.set(ph, m.id);
+        if (members.some((x) => x.id !== m.id && normalizePhone(x.phone) === ph)) throw userError("電話番号が現在の別の利用者と重複しています。取り込みを中止しました。");
+      }
+    });
+    const activeByItem = new Map();
+    loansIn.forEach((l) => {
+      if (l.status && l.status !== "active" && l.status !== "returned") throw userError("貸出履歴に不明な状態が含まれています。取り込みを中止しました。");
+      if (l.status === "active") {
+        if (!l.itemId || !l.memberId) throw userError("貸出中の記録に物品または利用者がありません。取り込みを中止しました。");
+        if (activeByItem.has(l.itemId) && activeByItem.get(l.itemId) !== l.id) throw userError("同じ物品の貸出中記録が重複しています。取り込みを中止しました。");
+        activeByItem.set(l.itemId, l.id);
+        const cur = loans.find((x) => x.itemId === l.itemId && x.status === "active" && x.id !== l.id);
+        if (cur) throw userError("すでに貸出中の物品の記録が含まれています。取り込みを中止しました。");
+      }
+    });
+    let settingsIn = null;
+    if (data.settings !== undefined) {
+      if (!data.settings || typeof data.settings !== "object") throw userError("設定の形式が正しくありません。取り込みを中止しました。");
+      settingsIn = sanitizeSettings(Object.assign({}, settings, data.settings));
+    }
+    return { itemsIn, membersIn, loansIn, settingsIn };
+  }
   async function importBackup(input) {
     const file = input.files && input.files[0];
     input.value = "";
     if (!file) return;
+    if (!ensureReady()) return;
+    refreshDemo();
+    let parsed;
     try {
-      const data = JSON.parse(await file.text());
-      if (!Array.isArray(data.items) || !Array.isArray(data.members) || !Array.isArray(data.loans)) throw new Error("format");
-      if (!confirm("バックアップを取り込むと現在のデータに上書き・追加されます。続けますか？")) return;
-      for (const r of data.items) await saveRecord("items", r);
-      for (const r of data.members) await saveRecord("members", r);
-      for (const r of data.loans) await saveRecord("loans", r);
-      if (data.settings) { settings = Object.assign(settings, data.settings); await saveSettingsRecord(); }
+      parsed = validateBackup(JSON.parse(await file.text()));
+    } catch (e) {
+      toast(e && e.userMessage ? e.userMessage : "バックアップファイルを読み込めませんでした。");
+      return;
+    }
+    if (!confirm("バックアップを取り込むと現在のデータに上書き・追加されます。続けますか？")) return;
+    const { itemsIn, membersIn, loansIn, settingsIn } = parsed;
+    if (DEMO_MODE) {
+      const prev = { items, members, loans, settings };
+      const merge = (cur, incoming) => {
+        const map = new Map(cur.map((r) => [r.id, r]));
+        incoming.forEach((r) => map.set(r.id, r));
+        return [...map.values()];
+      };
+      items = merge(items, itemsIn); members = merge(members, membersIn); loans = merge(loans, loansIn);
+      if (settingsIn) settings = settingsIn;
+      try { persistDemo(); } catch (e) {
+        items = prev.items; members = prev.members; loans = prev.loans; settings = prev.settings;
+        toast("取り込みに失敗しました。データは変更されていません。");
+        renderAll(); return;
+      }
       toast("バックアップを取り込みました。");
       renderAll(); loadSettingsForm();
-    } catch (e) { toast("バックアップファイルを読み込めませんでした。"); }
+      return;
+    }
+    // Firestore: まとめて書き込み、途中失敗を成功扱いにしない
+    const ops = [];
+    itemsIn.forEach((r) => { ops.push(["items", r.id, r]); if (r.barcode) ops.push(["barcodes", indexDocId("b", r.barcode), { ownerId: r.id, value: r.barcode }]); });
+    membersIn.forEach((r) => {
+      ops.push(["members", r.id, r]);
+      if (r.code) ops.push(["memberCodes", indexDocId("m", r.code), { ownerId: r.id, value: r.code }]);
+      const ph = normalizePhone(r.phone);
+      if (ph) ops.push(["memberPhones", indexDocId("p", ph), { ownerId: r.id, value: ph }]);
+    });
+    loansIn.forEach((r) => {
+      ops.push(["loans", r.id, r]);
+      if (r.status === "active") ops.push(["activeLoans", r.itemId, { itemId: r.itemId, loanId: r.id, memberId: r.memberId }]);
+    });
+    if (settingsIn) ops.push(["settings", "main", settingsIn]);
+    let committed = 0;
+    try {
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = fb.fns.writeBatch(fb.db);
+        ops.slice(i, i + 400).forEach(([kind, id, data]) => batch.set(userDoc(kind, id), data));
+        await batch.commit();
+        committed += Math.min(400, ops.length - i);
+      }
+    } catch (e) {
+      handleWriteError(e);
+      toast(committed ? "取り込みが途中で失敗しました（一部だけ取り込まれています）。通信状況を確認して、もう一度取り込んでください。" : "取り込みに失敗しました。データは変更されていません。");
+      return;
+    }
+    toast("バックアップを取り込みました。");
+    renderAll(); loadSettingsForm();
   }
   function exportLoansCsv() {
     const rows = [["貸出日", "物品名", "バーコード", "利用者", "会員番号", "返却予定日", "返却日", "状態"]];
@@ -1846,7 +2354,12 @@ tr.prod-drag-over {
         fmtDate(l.dueAt), l.returnedAt ? fmtDateTime(l.returnedAt) : "",
         l.status === "returned" ? "返却済み" : isOverdue(l) ? "延滞中" : "貸出中"]);
     });
-    const csv = "﻿" + rows.map((r) => r.map((c) => '"' + String(c ?? "").replace(/"/g, '""') + '"').join(",")).join("\r\n");
+    const csvCell = (c) => {
+      let v = String(c ?? "");
+      if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; // Excelで数式として実行されないようにする
+      return '"' + v.replace(/"/g, '""') + '"';
+    };
+    const csv = "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
     downloadFile("rapilibrary-loans.csv", csv, "text/csv");
   }
   function copyFirestoreRules() {
@@ -1856,6 +2369,11 @@ tr.prod-drag-over {
   // ==========================================================================
   // 8. セルフ端末（借りる・返す・利用者登録）
   // ==========================================================================
+  function resetSelfIdleTimer() {
+    clearTimeout(selfIdleTimer);
+    // 途中で離れた場合も、前の利用者の名前や登録内容を画面に残さない
+    selfIdleTimer = setTimeout(backToSelfHome, 120000);
+  }
   function enterSelfMode() {
     $("staff-app").classList.add("hidden");
     $("self-app").classList.remove("hidden");
@@ -1866,21 +2384,26 @@ tr.prod-drag-over {
       const input = prompt("スタッフ画面に戻るにはパスコードを入力してください。");
       if (input !== settings.selfPasscode) { toast("パスコードが違います。"); return; }
     }
-    clearTimeout(selfDoneTimer);
+    backToSelfHome();
     $("self-app").classList.add("hidden");
     $("staff-app").classList.remove("hidden");
     renderAll();
   }
   function backToSelfHome() {
     clearTimeout(selfDoneTimer);
+    clearTimeout(selfIdleTimer);
     selfFlow = null;
+    $("self-flow-content").innerHTML = "";
     $("self-flow").classList.add("hidden");
     $("self-home").classList.remove("hidden");
   }
   function startSelfFlow(type) {
+    if (!ensureReady()) return;
+    refreshDemo();
     selfFlow = { type, memberId: null, itemIds: [] };
     $("self-home").classList.add("hidden");
     $("self-flow").classList.remove("hidden");
+    resetSelfIdleTimer();
     if (type === "borrow") renderSelfBorrowMember();
     else if (type === "return") renderSelfReturn();
     else renderSelfRegister();
@@ -1898,18 +2421,23 @@ tr.prod-drag-over {
         : `返却予定 ${fmtDate(addDays(nowIso(), loanDaysFor(item)))}`;
       return `<div class="cart-item">
         <div class="cart-item-info">
-          <div class="cart-item-title">${esc(item.name)} <span class="status-chip ${st.cls}">${st.label}</span></div>
+          <div class="cart-item-title">${esc(item.name)} <span class="status-chip ${st.cls}">${esc(st.label)}</span></div>
           <div class="cart-item-sub">${sub}</div>
         </div>
-        <div class="cart-item-actions"><button type="button" onclick="removeSelfItem('${item.id}')">外す</button></div>
+        <div class="cart-item-actions"><button type="button" onclick="removeSelfItem(${arg(item.id)})">外す</button></div>
       </div>`;
     }).join("") + `</div>`;
   }
   function removeSelfItem(id) {
+    if (!selfFlow) return;
+    resetSelfIdleTimer();
     selfFlow.itemIds = selfFlow.itemIds.filter((x) => x !== id);
     if (selfFlow.type === "borrow") renderSelfBorrowItems(); else renderSelfReturn();
   }
   function addSelfItemByCode(code) {
+    if (!selfFlow) return;
+    resetSelfIdleTimer();
+    refreshDemo();
     const item = findItemByCode(code);
     if (!item) { toast("物品が見つかりませんでした。バーコードを確認してください。"); return; }
     if (selfFlow.itemIds.includes(item.id)) { toast("その物品はすでに読み取られています。"); return; }
@@ -1938,13 +2466,18 @@ tr.prod-drag-over {
   }
   function submitSelfMemberInput() { setSelfMember($("self-member-input").value); }
   function setSelfMember(code) {
+    if (!selfFlow) return;
+    resetSelfIdleTimer();
+    refreshDemo();
     const member = findMemberByCode(code);
     if (!member) { toast("利用者が見つかりませんでした。会員番号を確認してください。"); return; }
     selfFlow.memberId = member.id;
     renderSelfBorrowItems();
   }
   function renderSelfBorrowItems() {
+    if (!selfFlow) return;
     const member = memberById(selfFlow.memberId);
+    if (!member) { toast("利用者が見つかりませんでした。最初からやり直してください。"); backToSelfHome(); return; }
     const active = activeLoansForMember(member.id);
     const overdue = active.filter(isOverdue);
     $("self-flow-content").innerHTML = selfBackButton() + `
@@ -1964,8 +2497,11 @@ tr.prod-drag-over {
       </div>`;
   }
   async function confirmSelfBorrow() {
+    if (!ensureReady() || !selfFlow) return;
+    refreshDemo();
     const member = memberById(selfFlow.memberId);
     const list = selfFlow.itemIds.map(itemById).filter(Boolean);
+    if (list.length !== selfFlow.itemIds.length) { toast("選択中の物品が削除されています。最初からやり直してください。"); backToSelfHome(); return; }
     const err = validateLoan(member, list);
     if (err) { toast(err); return; }
     if (activeLoansForMember(member.id).some(isOverdue)) {
@@ -1980,7 +2516,7 @@ tr.prod-drag-over {
           <div class="cart-item-sub">返却予定日 ${fmtDate(l.dueAt)}</div>
         </div></div>`).join(""));
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
 
   // ---- 返す ----
@@ -2000,8 +2536,11 @@ tr.prod-drag-over {
       </div>`;
   }
   async function confirmSelfReturn() {
+    if (!ensureReady() || !selfFlow) return;
+    refreshDemo();
     const list = selfFlow.itemIds.map(itemById).filter(Boolean);
     if (!list.length) { toast("物品が読み取られていません。"); return; }
+    if (list.length !== selfFlow.itemIds.length) { toast("選択中の物品が削除されています。最初からやり直してください。"); backToSelfHome(); return; }
     try {
       const done = await doReturn(list);
       renderSelfDone("返却が完了しました",
@@ -2010,7 +2549,7 @@ tr.prod-drag-over {
           <div class="cart-item-sub">ありがとうございました</div>
         </div></div>`).join(""));
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
 
   // ---- 利用者登録 ----
@@ -2030,11 +2569,13 @@ tr.prod-drag-over {
       </div>`;
   }
   async function confirmSelfRegister() {
+    if (!ensureReady() || !selfFlow) return;
+    refreshDemo();
     const name = $("reg-name").value.trim();
     const phone = $("reg-phone").value.trim();
     if (!name) { toast("氏名を入力してください。"); return; }
     if (!phone) { toast("電話番号を入力してください。"); return; }
-    const existing = members.find((m) => m.phone && m.phone.replace(/[-\s]/g, "") === phone.replace(/[-\s]/g, ""));
+    const existing = members.find((m) => normalizePhone(m.phone) && normalizePhone(m.phone) === normalizePhone(phone));
     if (existing) {
       toast("その電話番号はすでに登録されています（会員番号 " + existing.code + "）。");
       return;
@@ -2045,20 +2586,36 @@ tr.prod-drag-over {
       code: nextMemberCode(), expires: "", note: "", createdAt: nowIso()
     };
     try {
-      await saveRecord("members", member);
+      // 別端末と同時に登録して会員番号がぶつかったら、次の番号でやり直す
+      for (let attempt = 0; ; attempt++) {
+        try { await saveMemberRecord(member, true); break; }
+        catch (e) {
+          if (e && e.userMessage && e.userMessage.includes("会員番号") && attempt < 20) {
+            const n = parseInt(member.code.slice(1), 10) + 1;
+            member.code = "M" + String(n).padStart(8, "0");
+            continue;
+          }
+          throw e;
+        }
+      }
+      clearTimeout(selfIdleTimer);
       $("self-flow-content").innerHTML = `
         <h2>登録が完了しました</h2>
         <p style="text-align:center;margin-bottom:8px;">このカードを印刷するか、画面を保存してください。次回からカードの読み取りで借りられます。</p>
         ${memberCardHtml(member, "reg-card")}
         <div class="feature-actions" style="justify-content:center;">
-          <button type="button" onclick="printMemberCard('${member.id}')">カードを印刷</button>
+          <button type="button" onclick="printMemberCard(${arg(member.id)})">カードを印刷</button>
           <button type="button" class="primary" style="font-size:20px;padding:14px 28px;" onclick="backToSelfHome()">最初に戻る</button>
         </div>`;
       drawMemberCard(member, "reg-card");
+      // カード（氏名・会員番号）を次の人に見せたままにしない
+      clearTimeout(selfDoneTimer);
+      selfDoneTimer = setTimeout(backToSelfHome, 20000);
       renderAll();
-    } catch (e) {}
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
   }
   function renderSelfDone(title, listHtml) {
+    clearTimeout(selfIdleTimer);
     $("self-flow-content").innerHTML = `
       <h2>${esc(title)}</h2>
       <div class="cart-list" style="border:2px solid var(--border);border-radius:8px;">${listHtml}</div>
@@ -2080,6 +2637,11 @@ tr.prod-drag-over {
     "self-item": "物品のバーコード読み取り"
   };
   async function openScanner(target) {
+    if (scannerOpening) return;
+    scannerOpening = true;
+    try { await openScannerInner(target); } finally { scannerOpening = false; }
+  }
+  async function openScannerInner(target) {
     scannerTarget = target;
     scannerBusy = false;
     $("scanner-title").textContent = SCANNER_TITLES[target] || "読み取り";
@@ -2142,17 +2704,17 @@ tr.prod-drag-over {
   // 10. 画面のボタンから呼べるようにする
   // ==========================================================================
   Object.assign(window, {
-    handleLogin, handleLogout, setCategory, toggleStaffCart, clearStaffCart,
-    searchStaffMember, confirmStaffLoan, confirmStaffReturn,
+    handleLogin: () => runExclusive(handleLogin), handleLogout, setCategory, toggleStaffCart, clearStaffCart,
+    searchStaffMember, confirmStaffLoan: () => runExclusive(confirmStaffLoan), confirmStaffReturn: () => runExclusive(confirmStaffReturn),
     openAdminModal, closeAdminModal, switchAdminTab,
     renderItemTable, renderMemberTable, renderLoanTable,
-    openItemEdit, saveItem, deleteItem, issueItemBarcode, renderItemBarcodePreview,
+    openItemEdit, saveItem: () => runExclusive(saveItem), deleteItem: () => runExclusive(deleteItem), issueItemBarcode, renderItemBarcodePreview,
     printItemLabel, printLabelHtml, openItemDetail,
-    openMemberEdit, saveMember, deleteMember, openMemberDetail, printMemberCard,
-    saveSettings, exportBackup, importBackup, exportLoansCsv, copyFirestoreRules,
+    openMemberEdit, saveMember: () => runExclusive(saveMember), deleteMember: () => runExclusive(deleteMember), openMemberDetail, printMemberCard,
+    saveSettings: () => runExclusive(saveSettings), exportBackup, importBackup: (input) => runExclusive(importBackup, input), exportLoansCsv, copyFirestoreRules,
     enterSelfMode, exitSelfMode, backToSelfHome, startSelfFlow,
-    submitSelfMemberInput, renderSelfBorrowItems, confirmSelfBorrow,
-    confirmSelfReturn, confirmSelfRegister, removeSelfItem, addSelfItemByCode,
+    submitSelfMemberInput, renderSelfBorrowItems, confirmSelfBorrow: () => runExclusive(confirmSelfBorrow),
+    confirmSelfReturn: () => runExclusive(confirmSelfReturn), confirmSelfRegister: () => runExclusive(confirmSelfRegister), removeSelfItem, addSelfItemByCode,
     openScanner, closeScanner, submitScannerManual, closeModal
   });
 </script>
