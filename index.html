@@ -1,0 +1,2160 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>らぴライブラリ</title>
+<!-- QRコード生成ライブラリ -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<!-- バーコード発行（描画）用ライブラリ -->
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+<!-- バーコード読み取り用ライブラリ -->
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #000000;
+    --border: #000000;
+    --gray: #f2f2f2;
+    --dark-gray: #666666;
+    --red: #d32f2f;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+  }
+  input, textarea, select {
+    -webkit-user-select: auto;
+    user-select: auto;
+  }
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  button {
+    background: var(--bg);
+    color: var(--fg);
+    border: 2px solid var(--border);
+    padding: 10px 14px;
+    font-size: 16px;
+    font-weight: bold;
+    cursor: pointer;
+    border-radius: 4px;
+    transition: background 0.1s, color 0.1s;
+  }
+  button:active {
+    background: var(--fg);
+    color: var(--bg);
+  }
+  button.primary {
+    background: var(--fg);
+    color: var(--bg);
+  }
+  button.primary:active {
+    background: var(--dark-gray);
+  }
+  button.danger {
+    border-color: var(--red);
+    color: var(--red);
+  }
+  button.danger:active, button.danger.solid {
+    background: var(--red);
+    color: var(--bg);
+  }
+  button:disabled {
+    background: var(--gray);
+    color: var(--dark-gray);
+    border-color: var(--dark-gray);
+    cursor: not-allowed;
+    opacity: 0.6;
+    pointer-events: none;
+  }
+  input, select {
+    border: 2px solid var(--border);
+    padding: 8px 10px;
+    font-size: 16px;
+    background: var(--bg);
+    color: var(--fg);
+    border-radius: 4px;
+    width: 100%;
+  }
+  .hidden { display: none !important; }
+
+  /* ログイン画面 */
+  #login-screen {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    padding: 20px;
+  }
+  .login-box {
+    width: 100%;
+    max-width: 400px;
+    border: 2px solid var(--border);
+    padding: 30px;
+    border-radius: 8px;
+  }
+  .login-box h1 { margin-bottom: 20px; text-align: center; }
+  .login-box .form-group { margin-bottom: 15px; }
+  .login-box label { display: block; font-weight: bold; margin-bottom: 5px; }
+
+  /* ヘッダー */
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 2px solid var(--border);
+    background: var(--bg);
+  }
+  .header-title { font-size: 20px; font-weight: bold; }
+  .header-sub-badge {
+    font-size: 13px;
+    font-weight: bold;
+    margin-left: 10px;
+    padding: 2px 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+  .header-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+  /* テストモード表示 */
+  body.test-mode .cart-area {
+    border: 3px dashed var(--fg);
+  }
+  body.test-mode .header-sub-badge.test-badge {
+    background: var(--fg);
+    color: var(--bg);
+  }
+
+  /* メインレイアウト */
+  #main-pos, #cust-main-pos {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+  }
+  /* 左側：商品グリッド */
+  .product-area {
+    flex: 6;
+    display: flex;
+    flex-direction: column;
+    border-right: 2px solid var(--border);
+    padding: 12px;
+    overflow-y: auto;
+  }
+  .category-tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-behavior: smooth;
+    padding-bottom: 4px;
+    flex-shrink: 0;
+  }
+  .category-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 8px 12px;
+    font-size: 14px;
+  }
+  .category-tabs button.active {
+    background: var(--fg);
+    color: var(--bg);
+  }
+  .product-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 10px;
+    align-content: start;
+  }
+  .product-btn {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 100px;
+    text-align: left;
+    padding: 10px;
+  }
+  .product-btn .p-name { font-size: 15px; line-height: 1.2; overflow: hidden; }
+  .product-btn .p-bottom { display: flex; justify-content: space-between; align-items: flex-end; width: 100%; }
+  .product-btn .p-price { font-size: 16px; }
+  .product-btn .p-stock { font-size: 12px; color: var(--dark-gray); }
+  .product-btn.out-of-stock { opacity: 0.4; pointer-events: none; }
+
+  body.stock-off .p-stock {
+    display: none;
+  }
+  body.stock-off .product-btn.out-of-stock {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* 右側：カート・会計エリア */
+  .cart-area {
+    flex: 4;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 12px;
+    background: var(--bg);
+  }
+  .cart-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--border);
+  }
+  .cart-list {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    border-bottom: 2px solid var(--border);
+  }
+  .cart-summary,
+  .action-buttons {
+    flex-shrink: 0;
+  }
+  .cart-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 4px;
+    border-bottom: 1px solid #ccc;
+  }
+  .cart-item-info { flex: 1; }
+  .cart-item-title { font-weight: bold; font-size: 15px; }
+  .cart-item-sub { font-size: 13px; color: var(--dark-gray); }
+  .cart-item-actions { display: flex; align-items: center; gap: 6px; }
+  .cart-item-actions button { padding: 4px 10px; font-size: 14px; }
+
+  .discount-badges {
+    padding: 6px 0;
+    font-size: 13px;
+    color: var(--red);
+    font-weight: bold;
+  }
+  .totals-box {
+    padding: 10px 0;
+  }
+  .total-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 15px;
+    margin-bottom: 4px;
+  }
+  .total-row.grand-total {
+    font-size: 24px;
+    font-weight: bold;
+    border-top: 2px solid var(--border);
+    padding-top: 6px;
+    margin-top: 6px;
+  }
+  .action-buttons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .action-buttons button {
+    padding: 14px 10px;
+    font-size: 16px;
+  }
+
+  /* 会計モーダルをスクロールなしで収めるための省スペース調整 */
+  #checkout-modal .modal-content {
+    padding: 14px 18px;
+    max-height: 96vh;
+  }
+  #checkout-modal .modal-header {
+    padding-bottom: 6px;
+    margin-bottom: 10px;
+  }
+  #checkout-modal .payment-methods {
+    margin-bottom: 10px;
+    gap: 6px;
+  }
+  #checkout-modal .payment-methods button {
+    padding: 6px 10px;
+    font-size: 14px;
+  }
+  #checkout-modal .calc-display {
+    padding: 8px 10px;
+    margin-bottom: 8px;
+  }
+  #checkout-modal .calc-row {
+    font-size: 15px;
+    margin-bottom: 2px;
+  }
+  #checkout-modal .calc-row.change {
+    font-size: 20px;
+    padding-top: 4px;
+  }
+  #checkout-modal .numpad {
+    gap: 6px;
+    margin-top: 6px;
+  }
+  #checkout-modal .numpad button {
+    padding: 9px;
+    font-size: 18px;
+  }
+  #checkout-modal .pay-confirm-btn {
+    padding: 12px !important;
+    font-size: 18px !important;
+    margin-top: 10px !important;
+  }
+
+  /* 返品モード表示 */
+  body.refund-mode .cart-area {
+    border: 3px solid var(--red);
+  }
+
+  /* モーダル共通 */
+  .modal-overlay {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0,0,0,0.7);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 1000;
+    padding: 16px;
+  }
+  .modal-content {
+    background: var(--bg);
+    border: 3px solid var(--border);
+    border-radius: 8px;
+    width: 100%;
+    max-width: 600px;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 20px;
+  }
+  .modal-content.large { max-width: 900px; }
+  .modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 2px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 16px;
+  }
+
+  /* テンキー＆会計モーダル */
+  .numpad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .numpad button { font-size: 22px; padding: 14px; }
+  .payment-methods {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .payment-methods button.selected {
+    background: var(--fg);
+    color: var(--bg);
+  }
+  .calc-display {
+    border: 2px solid var(--border);
+    padding: 12px;
+    margin-bottom: 12px;
+    background: var(--gray);
+  }
+  .calc-row { display: flex; justify-content: space-between; font-size: 18px; margin-bottom: 4px; }
+  .calc-row.change { font-size: 24px; font-weight: bold; border-top: 1px solid #999; padding-top: 6px; }
+
+  /* 裏メニュー（管理画面） */
+  .admin-tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 2px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .admin-tabs button.active { background: var(--fg); color: var(--bg); }
+  .admin-section { display: none; }
+  .admin-section.active { display: block; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { border: 1px solid var(--border); padding: 8px; text-align: left; font-size: 14px; }
+  th { background: var(--gray); }
+
+  .prod-drag-handle {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  font-weight: bold;
+  background: var(--gray);
+  border: 1px solid var(--border);
+}
+
+.prod-drag-handle.is-armed {
+  cursor: grabbing;
+  background: var(--primary, #2563eb);
+  color: #fff;
+}
+
+tr.prod-dragging {
+  opacity: 0.55;
+  background: #eff6ff;
+}
+
+tr.prod-drag-over {
+  border-top: 2px solid var(--primary, #2563eb);
+}
+
+  /* 店員呼び出しオーバーレイ（セルフレジ用） */
+  #staff-call-overlay {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: var(--bg);
+    z-index: 2000;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    padding: 20px;
+  }
+  #staff-call-notice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  #staff-call-title {
+    font-size: 36px;
+    font-weight: bold;
+    margin-bottom: 16px;
+    color: var(--red);
+  }
+  #staff-pass-box {
+    border: 2px solid var(--border);
+    padding: 20px;
+    border-radius: 8px;
+    max-width: 340px;
+    width: 100%;
+    margin: 0 auto;
+    background: var(--bg);
+  }
+
+  /* 外部QR予約画面（お客様用） */
+  #customer-order-screen {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg);
+  }
+
+  /* 印刷用レシート・領収書・払い戻し伝票スタイル */
+  #print-area { display: none; }
+  @media print {
+    body > *:not(#print-area) { display: none !important; }
+    #print-area, #print-area * { visibility: visible; }
+    #print-area {
+      display: block !important;
+      position: absolute;
+      left: 0; top: 0;
+      width: 80mm;
+      padding: 4mm;
+      font-family: monospace;
+      font-size: 12px;
+      color: #000;
+    }
+    .receipt-center { text-align: center; }
+    .receipt-line { border-top: 1px dashed #000; margin: 6px 0; }
+    .receipt-row { display: flex; justify-content: space-between; }
+    .receipt-bold { font-weight: bold; }
+  }
+
+  /* モバイル注文QRだけを印刷する */
+  @media print {
+    /* Named page: the 10mm margin must not leak into receipt printing. */
+    @page mobile-qr { margin: 10mm; }
+    body.printing-mobile-qr > *:not(#print-area) { display: none !important; }
+    body.printing-mobile-qr #print-area {
+      page: mobile-qr;
+      display: block !important;
+      position: static !important;
+      width: auto !important;
+      margin: 0 auto !important;
+      padding: 0 !important;
+      text-align: center;
+      background: #fff !important;
+      visibility: visible !important;
+    }
+    body.printing-mobile-qr #print-area * { visibility: visible !important; }
+    body.printing-mobile-qr .mobile-qr-print {
+      display: block;
+      text-align: center;
+      background: #fff;
+    }
+    body.printing-mobile-qr #mobile-qr-print-code {
+      position: relative;
+      width: 70mm;
+      height: 70mm;
+      margin: 0 auto;
+      background: #fff;
+    }
+    body.printing-mobile-qr #mobile-qr-print-code img,
+    body.printing-mobile-qr #mobile-qr-print-code canvas {
+      display: block !important;
+      position: absolute !important;
+      inset: 0 !important;
+      width: 70mm !important;
+      height: 70mm !important;
+      margin: 0 !important;
+    }
+    body.printing-mobile-qr #mobile-qr-print-code img { z-index: 1; }
+    body.printing-mobile-qr #mobile-qr-print-code table {
+      width: 70mm !important;
+      height: 70mm !important;
+      margin: 0 auto !important;
+    }
+  }
+
+  @media (max-width: 768px) {
+    body {
+      height: auto;
+      min-height: 100dvh;
+      overflow-y: auto;
+    }
+    #pos-app {
+      height: auto !important;
+      min-height: 100dvh;
+    }
+    #pos-app #main-pos,
+    #customer-order-screen #cust-main-pos {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto;
+      height: auto !important;
+      overflow: visible !important;
+    }
+    #pos-app #main-pos .cart-header,
+    #customer-order-screen #cust-main-pos .cart-header {
+      touch-action: none;
+      cursor: ns-resize;
+    }
+    #pos-app #main-pos .product-area,
+    #customer-order-screen #cust-main-pos .product-area {
+      order: 1;
+      width: 100% !important;
+      flex: none !important;
+      height: var(--mobile-product-h, 36dvh);
+      min-height: 120px;
+      max-height: 75dvh;
+      padding: 8px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      border-right: none !important;
+      border-bottom: 2px solid var(--border);
+    }
+    #pos-app #main-pos .product-grid,
+    #customer-order-screen #cust-main-pos .product-grid {
+      grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+      gap: 6px;
+    }
+    #pos-app #main-pos .product-btn,
+    #customer-order-screen #cust-main-pos .product-btn {
+      height: 58px;
+      padding: 5px 7px;
+    }
+    #pos-app #main-pos .product-btn .p-name,
+    #customer-order-screen #cust-main-pos .product-btn .p-name {
+      font-size: 11px;
+      line-height: 1.15;
+    }
+    #pos-app #main-pos .product-btn .p-price,
+    #customer-order-screen #cust-main-pos .product-btn .p-price {
+      font-size: 12px;
+    }
+    #pos-app #main-pos .product-btn .p-stock,
+    #customer-order-screen #cust-main-pos .product-btn .p-stock {
+      font-size: 10px;
+    }
+    #pos-app #main-pos,
+    #customer-order-screen #cust-main-pos {
+      display: flex !important;
+      flex-direction: column !important;
+      height: calc(100dvh - 56px) !important;
+      max-height: calc(100dvh - 56px) !important;
+      overflow: hidden !important;
+    }
+    #pos-app #main-pos .cart-area,
+    #customer-order-screen #cust-main-pos .cart-area {
+      order: 2;
+      width: 100% !important;
+      flex: 1 1 0 !important;
+      min-height: 0 !important;
+      padding: 8px 10px;
+      overflow: hidden;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    #pos-app #main-pos .cart-list,
+    #customer-order-screen #cust-main-pos .cart-list {
+      flex: 1 1 0 !important;
+      min-height: 0 !important;
+      overflow-y: auto;
+    }
+    #pos-app #main-pos .action-buttons button,
+    #customer-order-screen #cust-main-pos .action-buttons button {
+      padding: 10px 8px;
+      font-size: 14px;
+    }
+  }
+
+  #customer-order-screen #cust-main-pos.list-top {
+    flex-direction: column-reverse;
+  }
+  #customer-order-screen #cust-main-pos.list-bottom {
+    flex-direction: column;
+  }
+  #customer-order-screen #cust-main-pos.list-top .product-area,
+  #customer-order-screen #cust-main-pos.list-bottom .product-area {
+    flex: none;
+    border-right: none;
+    max-height: 55vh;
+  }
+  #customer-order-screen #cust-main-pos.list-top .cart-area,
+  #customer-order-screen #cust-main-pos.list-bottom .cart-area {
+    flex: none;
+    min-height: 40vh;
+  }
+
+  /* 会員カード管理（管理メニュー内タブ） */
+  .member-toolbar, .member-actions, .member-form-grid {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  }
+  .member-toolbar { justify-content: space-between; margin-bottom: 12px; }
+  .member-toolbar input { flex: 1; min-width: 200px; }
+  .member-table-wrap { overflow-x: auto; }
+  .member-table-wrap table { min-width: 680px; }
+  .member-code-link {
+    border: none; padding: 0; font-size: 14px;
+    font-weight: bold; text-decoration: underline;
+  }
+  .member-form-grid { align-items: stretch; margin-bottom: 16px; }
+  .member-form-grid > * { flex: 1 1 150px; }
+  .member-stat-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px; margin: 12px 0;
+  }
+  .member-stat { border: 2px solid var(--border); border-radius: 6px; padding: 12px; background: var(--gray); }
+  .member-stat-label { font-size: 12px; color: var(--dark-gray); font-weight: bold; }
+  .member-stat-value { font-size: 22px; font-weight: bold; margin-top: 4px; }
+  .member-card-box {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    border: 2px solid var(--border); padding: 12px; border-radius: 6px; margin-bottom: 16px;
+  }
+  .member-note { font-size: 12px; color: var(--dark-gray); margin-top: 4px; }
+
+  /* ===== v2 feature layer ===== */
+  .feature-panel { border:2px solid var(--border); border-radius:6px; padding:10px; margin:10px 0; background:var(--gray); }
+  .feature-panel h3 { font-size:15px; margin-bottom:8px; }
+  .feature-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; }
+  .feature-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .feature-badge { display:inline-block; padding:2px 7px; border:1px solid var(--border); border-radius:999px; font-size:12px; font-weight:bold; background:#fff; }
+  .feature-badge.paid { background:#111; color:#fff; }
+  .feature-badge.warn { border-color:var(--red); color:var(--red); }
+  .feature-muted { color:var(--dark-gray); font-size:13px; line-height:1.5; }
+  .feature-choice { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+  .feature-choice button.selected { background:var(--fg); color:var(--bg); }
+  .order-board-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; align-items:start; }
+  .order-column { border:2px solid var(--border); border-radius:8px; padding:10px; background:var(--gray); min-height:120px; }
+  .order-card { background:#fff; border:2px solid var(--border); border-radius:8px; padding:10px; margin:10px 0; }
+  .order-card.ready { outline:4px solid #111; }
+  .order-code-big { font-size:34px; font-weight:bold; line-height:1; }
+  .order-items { font-size:14px; line-height:1.55; margin:8px 0; }
+  .report-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin:12px 0; }
+  .report-card { border:2px solid var(--border); border-radius:8px; padding:12px; background:var(--gray); }
+  .report-card .label { font-size:12px; color:var(--dark-gray); font-weight:bold; }
+  .report-card .value { font-size:22px; font-weight:bold; margin-top:4px; }
+  .bar-row { display:grid; grid-template-columns:52px 1fr 90px; gap:8px; align-items:center; margin:5px 0; font-size:13px; }
+  .bar-track { height:18px; border:1px solid var(--border); background:#fff; }
+  .bar-fill { height:100%; background:#111; min-width:0; }
+  #call-display-screen { min-height:100vh; background:var(--bg); color:var(--fg); padding:24px; }
+  .display-ready { display:flex; gap:18px; flex-wrap:wrap; justify-content:center; margin:28px 0; }
+  .display-number { border:5px solid var(--border); border-radius:14px; padding:22px 34px; font-size:min(18vw,150px); font-weight:bold; line-height:1; background:#fff; }
+  .display-number.flash { animation:displayFlash 1s steps(2,start) infinite; }
+  @keyframes displayFlash { 50% { background:#111; color:#fff; } }
+  .display-subgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; max-width:1100px; margin:0 auto; }
+  .option-row { display:flex; justify-content:space-between; gap:12px; align-items:center; border:1px solid var(--border); border-radius:6px; padding:10px; margin:8px 0; background:#fff; }
+
+  .product-option-editor { border:2px solid var(--border); border-radius:6px; padding:10px; background:var(--gray); }
+  .product-option-editor-head, .product-option-editor-row {
+    display:grid; grid-template-columns:minmax(150px,2fr) minmax(100px,1fr) minmax(90px,.8fr) auto;
+    gap:8px; align-items:center; margin-top:8px;
+  }
+  .product-option-editor-head { font-size:13px; font-weight:bold; color:var(--dark-gray); }
+  .product-option-editor-row button { padding:8px 10px; white-space:nowrap; }
+  .customer-payment-panel { width:100%; max-width:400px; border:3px solid var(--border); border-radius:8px; padding:16px; margin:4px 0 18px; background:#fff; text-align:left; }
+  .customer-payment-panel h3 { text-align:center; font-size:20px; margin-bottom:10px; }
+  .customer-payment-choices { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .customer-payment-choices button { padding:16px 10px; font-size:17px; }
+  .customer-payment-summary { display:grid; gap:6px; margin:12px 0; font-size:15px; }
+  .customer-payment-summary .row { display:flex; justify-content:space-between; gap:12px; }
+  .example-chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .example-chip { padding:5px 9px; font-size:12px; border-radius:999px; font-weight:normal; }
+  .option-qty-controls { display:flex; align-items:center; gap:8px; }
+  .option-qty-controls button { width:42px; height:42px; padding:0; font-size:20px; }
+  .option-qty-controls strong { min-width:30px; text-align:center; font-size:18px; }
+  #call-display-screen .display-controls { transition:opacity .25s ease; }
+  #call-display-screen.display-controls-hidden { cursor:none; }
+  #call-display-screen.display-controls-hidden .display-controls { opacity:0; pointer-events:none; }
+  #display-sound-toggle-btn[aria-pressed="true"] { background:var(--fg); color:var(--bg); }
+  @media (max-width:640px) {
+    .product-option-editor-head, .product-option-editor-row { grid-template-columns:minmax(110px,1fr) 82px 72px auto; gap:5px; }
+    .product-option-editor-row button { padding:7px 6px; font-size:12px; }
+    .customer-payment-choices { grid-template-columns:1fr; }
+  }
+
+  .admin-tabs {
+    position:static; top:auto; background:var(--bg);
+    display:grid; grid-template-columns:repeat(4,minmax(0,1fr));
+    align-items:start;
+    gap:8px; padding:8px 0 12px; margin-bottom:8px; border-bottom:2px solid var(--border);
+  }
+  .admin-tab-group { border:1px solid var(--border); border-radius:8px; padding:6px; background:var(--gray); }
+  .admin-tab-group-toggle {
+    display:flex; align-items:center; justify-content:space-between;
+    width:100%; min-height:44px; margin:0; padding:10px;
+    border:1px solid var(--border); border-radius:6px;
+    background:var(--bg); color:var(--fg);
+    font:inherit; font-size:15px; font-weight:bold; text-align:left; cursor:pointer;
+  }
+  .admin-tab-group-toggle::after { content:"▼"; font-size:12px; margin-left:8px; }
+  .admin-tab-group.open .admin-tab-group-toggle { background:var(--fg); color:var(--bg); }
+  .admin-tab-group.open .admin-tab-group-toggle::after { content:"▲"; }
+  .admin-tab-group.has-active .admin-tab-group-toggle { box-shadow:inset 0 0 0 2px var(--fg); }
+  .admin-tab-group-buttons { display:none; }
+  .admin-tab-group.open .admin-tab-group-buttons {
+    display:grid; grid-template-columns:1fr; gap:6px; margin-top:6px;
+  }
+  .admin-tab-group-buttons button {
+    width:100%; min-height:44px; padding:10px; text-align:left; font-size:14px;
+  }
+  #order-board-screen {
+    position:fixed; inset:0; z-index:2400; overflow:auto;
+    background:var(--bg); color:var(--fg); padding:20px;
+  }
+  .order-board-screen-header {
+    position:sticky; top:-20px; z-index:2; background:var(--bg);
+    display:flex; justify-content:space-between; align-items:center;
+    gap:12px; flex-wrap:wrap; padding:12px 0; border-bottom:2px solid var(--border);
+  }
+  .staff-toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .staff-toolbar h3 { margin-right:auto; }
+  .staff-table-wrap { overflow-x:auto; }
+  .staff-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; align-items:end; }
+  .staff-form-grid label { font-weight:bold; display:grid; gap:4px; }
+  @media (max-width:640px) {
+    .admin-tabs { grid-template-columns:1fr 1fr; gap:6px; padding:6px 0 10px; }
+    .admin-tab-group.open { grid-column:1 / -1; }
+    .admin-tab-group.open .admin-tab-group-buttons { grid-template-columns:1fr 1fr; }
+    #admin-modal { padding:8px; }
+    #admin-modal .modal-content { padding:14px; max-height:96dvh; }
+    #admin-modal .modal-header { margin-bottom:8px; }
+    #order-board-screen { padding:14px; }
+  }
+  @media (max-width:768px) {
+    #call-display-screen { padding:14px; }
+    .display-number { padding:16px 22px; }
+    .order-board-grid { grid-template-columns:1fr; }
+  }
+</style>
+
+<style>
+  /* らぴライブラリ追加分（らぴレジのUIに合わせた最小限の追加） */
+  .self-home { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:20px; padding:24px; }
+  .self-home h2 { font-size:28px; text-align:center; }
+  .self-big-buttons { display:grid; grid-template-columns:repeat(3,1fr); gap:20px; width:100%; max-width:960px; }
+  .self-big-buttons button { min-height:180px; font-size:32px; border-radius:12px; }
+  @media (max-width:768px){ .self-big-buttons{grid-template-columns:1fr;} .self-big-buttons button{min-height:110px;} }
+  .form-group { margin-bottom: 12px; }
+  .form-group label { display: block; font-weight: bold; margin-bottom: 5px; font-size: 14px; }
+  .status-chip { display:inline-block; border:2px solid var(--border); border-radius:999px; padding:1px 10px; font-size:12px; font-weight:bold; }
+  .status-chip.out { background:var(--fg); color:var(--bg); }
+  .status-chip.overdue { border-color:var(--red); color:var(--red); }
+  .status-chip.off { color:var(--dark-gray); border-color:var(--dark-gray); }
+  .flow-box { width:100%; max-width:760px; margin:0 auto; padding:20px; overflow-y:auto; }
+  .flow-box h2 { margin-bottom:16px; text-align:center; }
+  .scan-row { display:flex; gap:8px; margin-bottom:12px; }
+  .scan-row input { flex:1; }
+  .label-print-box { text-align:center; border:2px solid var(--border); border-radius:8px; padding:16px; margin:12px 0; background:#fff; color:#000; }
+  .label-print-box svg { max-width:100%; }
+  .member-card-print { text-align:center; border:2px solid var(--border); border-radius:12px; padding:20px; margin:12px 0; background:#fff; color:#000; }
+  .member-card-print .qr-box { display:flex; justify-content:center; margin:10px 0; }
+  @media print {
+    body * { visibility:hidden; }
+    #print-area, #print-area * { visibility:visible; }
+    #print-area { position:absolute; top:0; left:0; width:100%; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== 1. ログイン画面 ==================== -->
+<div id="login-screen">
+  <div class="login-box">
+    <h1>らぴライブラリ ログイン</h1>
+    <div class="form-group">
+      <label>メールアドレス</label>
+      <input type="email" id="login-email" placeholder="admin@example.com">
+    </div>
+    <div class="form-group">
+      <label>パスワード</label>
+      <input type="password" id="login-password" placeholder="••••••••">
+    </div>
+    <button type="button" class="primary" style="width: 100%; padding: 14px;" onclick="handleLogin()">ログイン</button>
+    <p style="margin-top: 10px; font-size: 12px; color: var(--dark-gray); text-align: center;">※Google Chrome推奨</p>
+    <p id="login-error" style="color: var(--red); margin-top: 8px; font-size: 14px;"></p>
+  </div>
+</div>
+
+<div id="auth-expired-banner" class="hidden" style="position:fixed; top:0; left:0; right:0; z-index:4000; background:var(--red); color:#fff; font-weight:bold; text-align:center; padding:10px;">
+  ログインが切れている可能性があります。再度ログインしてください。
+  <button type="button" onclick="location.reload()" style="margin-left:8px;">ログイン画面へ</button>
+</div>
+
+<!-- ==================== 2. スタッフ画面（らぴレジのPOS画面） ==================== -->
+<div id="staff-app" class="hidden" style="display: flex; flex-direction: column; height: 100vh;">
+  <header>
+    <div style="display: flex; align-items: center; flex-wrap: wrap;">
+      <span class="header-title" id="header-facility-name">図書館</span>
+      <span class="header-sub-badge hidden" id="demo-mode-badge">テストモード</span>
+      <span class="header-sub-badge" id="overdue-badge">延滞 0件</span>
+    </div>
+    <div class="header-controls">
+      <button type="button" onclick="openScanner('staff-item')">バーコード</button>
+      <button type="button" onclick="enterSelfMode()">セルフ端末</button>
+      <button type="button" onclick="openAdminModal()">メニュー</button>
+    </div>
+  </header>
+
+  <div id="main-pos">
+    <div class="product-area">
+      <div class="category-tabs" id="category-tabs"></div>
+      <div class="product-grid" id="item-grid"></div>
+    </div>
+
+    <div class="cart-area">
+      <div class="cart-header">
+        <span style="font-weight: bold;">貸出・返却明細</span>
+        <button type="button" class="danger" style="padding: 4px 10px; font-size: 14px;" onclick="clearStaffCart()">リセット</button>
+      </div>
+      <div class="feature-panel" style="margin:10px;">
+        <strong>利用者</strong>
+        <div class="scan-row" style="margin-top:8px;">
+          <input type="text" id="staff-member-search" placeholder="会員番号・氏名・電話番号">
+          <button type="button" onclick="searchStaffMember()">検索</button>
+          <button type="button" onclick="openScanner('staff-member')">カード読取</button>
+        </div>
+        <div id="staff-member-status" class="feature-muted">利用者が選択されていません（返却のみの場合は不要）</div>
+      </div>
+      <div class="cart-list" id="staff-cart-list"></div>
+      <div class="totals-box">
+        <div class="total-row"><span>点数</span><span id="staff-cart-count">0点</span></div>
+        <div class="total-row grand-total"><span>返却予定日</span><span id="staff-due-date">-</span></div>
+      </div>
+      <div class="action-buttons" style="grid-template-columns: 1fr 1fr;">
+        <button type="button" id="staff-return-btn" onclick="confirmStaffReturn()">返却確定</button>
+        <button type="button" class="primary" id="staff-loan-btn" onclick="confirmStaffLoan()">貸出確定</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 3. セルフ端末画面 ==================== -->
+<div id="self-app" class="hidden" style="display: flex; flex-direction: column; height: 100vh;">
+  <header>
+    <div style="display: flex; align-items: center; flex-wrap: wrap;">
+      <span class="header-title" id="self-facility-name">図書館</span>
+      <span class="header-sub-badge hidden" id="self-demo-badge">テストモード</span>
+    </div>
+    <div class="header-controls">
+      <button type="button" onclick="exitSelfMode()">スタッフ画面へ</button>
+    </div>
+  </header>
+
+  <div id="self-home" class="self-home">
+    <h2>ご利用の内容を選んでください</h2>
+    <div class="self-big-buttons">
+      <button type="button" class="primary" onclick="startSelfFlow('borrow')">借りる</button>
+      <button type="button" onclick="startSelfFlow('return')">返す</button>
+      <button type="button" onclick="startSelfFlow('register')">利用者登録</button>
+    </div>
+  </div>
+
+  <div id="self-flow" class="hidden" style="flex:1; overflow-y:auto;">
+    <div class="flow-box" id="self-flow-content"></div>
+  </div>
+</div>
+
+<!-- ==================== 4. メニュー（管理） ==================== -->
+<div id="admin-modal" class="modal-overlay hidden">
+  <div class="modal-content">
+    <div class="modal-header">
+      <h2>メニュー</h2>
+      <button type="button" onclick="closeAdminModal()">閉じる</button>
+    </div>
+    <div class="admin-tabs" id="admin-tabs">
+      <button type="button" data-tab="items" class="active" onclick="switchAdminTab('items')">物品</button>
+      <button type="button" data-tab="members" onclick="switchAdminTab('members')">利用者</button>
+      <button type="button" data-tab="loans" onclick="switchAdminTab('loans')">貸出履歴</button>
+      <button type="button" data-tab="overdue" onclick="switchAdminTab('overdue')">延滞中</button>
+      <button type="button" data-tab="settings" onclick="switchAdminTab('settings')">設定</button>
+    </div>
+
+    <div class="admin-section active" id="admin-section-items">
+      <div class="member-toolbar">
+        <input type="text" id="item-search" placeholder="物品名・バーコード・カテゴリで検索" oninput="renderItemTable()">
+        <button type="button" class="primary" onclick="openItemEdit()">物品を登録</button>
+      </div>
+      <div class="member-table-wrap"><table>
+        <thead><tr><th>物品名</th><th>バーコード</th><th>カテゴリ</th><th>状態</th><th></th></tr></thead>
+        <tbody id="item-table-body"></tbody>
+      </table></div>
+    </div>
+
+    <div class="admin-section" id="admin-section-members">
+      <div class="member-toolbar">
+        <input type="text" id="member-search" placeholder="氏名・会員番号・電話番号で検索" oninput="renderMemberTable()">
+        <button type="button" class="primary" onclick="openMemberEdit()">利用者を登録</button>
+      </div>
+      <div class="member-table-wrap"><table>
+        <thead><tr><th>氏名</th><th>会員番号</th><th>電話番号</th><th>貸出中</th><th></th></tr></thead>
+        <tbody id="member-table-body"></tbody>
+      </table></div>
+    </div>
+
+    <div class="admin-section" id="admin-section-loans">
+      <div class="member-toolbar">
+        <input type="text" id="loan-search" placeholder="物品名・氏名・バーコードで検索" oninput="renderLoanTable()">
+        <select id="loan-status-filter" onchange="renderLoanTable()" style="width:auto;">
+          <option value="">すべて</option>
+          <option value="active">貸出中</option>
+          <option value="returned">返却済み</option>
+          <option value="overdue">延滞中</option>
+        </select>
+      </div>
+      <div class="member-table-wrap"><table>
+        <thead><tr><th>貸出日</th><th>物品</th><th>利用者</th><th>返却予定日</th><th>返却日</th><th>状態</th></tr></thead>
+        <tbody id="loan-table-body"></tbody>
+      </table></div>
+    </div>
+
+    <div class="admin-section" id="admin-section-overdue">
+      <div class="member-table-wrap"><table>
+        <thead><tr><th>返却予定日</th><th>物品</th><th>利用者</th><th>電話番号</th><th>延滞日数</th></tr></thead>
+        <tbody id="overdue-table-body"></tbody>
+      </table></div>
+    </div>
+
+    <div class="admin-section" id="admin-section-settings">
+      <div class="member-form-grid">
+        <div class="form-group"><label>施設名</label><input type="text" id="set-facility-name"></div>
+        <div class="form-group"><label>標準貸出期間（日）</label><input type="number" id="set-loan-days" min="1"></div>
+        <div class="form-group"><label>1人あたり貸出上限（点）</label><input type="number" id="set-loan-limit" min="1"></div>
+        <div class="form-group"><label>セルフ端末から戻る時のパスコード（空欄なら不要）</label><input type="text" id="set-self-passcode" inputmode="numeric"></div>
+      </div>
+      <div class="feature-actions" style="margin:12px 0;">
+        <button type="button" class="primary" onclick="saveSettings()">設定を保存</button>
+        <button type="button" onclick="exportBackup()">バックアップ出力</button>
+        <button type="button" onclick="document.getElementById('backup-file').click()">バックアップ取込</button>
+        <input type="file" id="backup-file" accept=".json" class="hidden" onchange="importBackup(this)">
+        <button type="button" onclick="exportLoansCsv()">貸出履歴CSV出力</button>
+        <button type="button" class="danger" onclick="handleLogout()">ログアウト</button>
+      </div>
+      <div class="feature-panel">
+        <h3>Firebase設定</h3>
+        <p class="feature-muted" id="firebase-status"></p>
+        <p class="feature-muted">新しいFirebaseプロジェクトを作り、Authentication（メール／パスワード）とFirestoreを有効化して、このHTML冒頭の FIREBASE_CONFIG に新しい設定を貼ってください。Firestoreルールは下の内容を貼って公開してください。</p>
+        <textarea id="firestore-rules-text" readonly rows="12" style="width:100%; font-family:monospace; font-size:12px;"></textarea>
+        <div class="feature-actions" style="margin-top:8px;">
+          <button type="button" onclick="copyFirestoreRules()">ルールをコピー</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 5. 物品登録・編集 ==================== -->
+<div id="item-edit-modal" class="modal-overlay hidden">
+  <div class="modal-content" style="max-width:640px;">
+    <div class="modal-header">
+      <h2 id="item-edit-title">物品を登録</h2>
+      <button type="button" onclick="closeModal('item-edit-modal')">閉じる</button>
+    </div>
+    <input type="hidden" id="item-id">
+    <div class="member-form-grid">
+      <div class="form-group"><label>物品名 *</label><input type="text" id="item-name" placeholder="例：吾輩は猫である"></div>
+      <div class="form-group"><label>カテゴリ</label><input type="text" id="item-category" placeholder="例：小説"></div>
+      <div class="form-group"><label>バーコード</label>
+        <div class="scan-row" style="margin-bottom:0;">
+          <input type="text" id="item-barcode" placeholder="読み取るか発行してください" oninput="renderItemBarcodePreview()">
+          <button type="button" onclick="openScanner('item-barcode')">読取</button>
+          <button type="button" onclick="issueItemBarcode()">発行</button>
+        </div>
+      </div>
+      <div class="form-group"><label>保管場所</label><input type="text" id="item-location" placeholder="例：A棚 3段目"></div>
+      <div class="form-group"><label>貸出期間（日・空欄なら標準）</label><input type="number" id="item-loan-days" min="1"></div>
+      <div class="form-group"><label>状態</label>
+        <select id="item-manual-status">
+          <option value="">貸出可</option>
+          <option value="repair">修理中</option>
+          <option value="lost">紛失</option>
+          <option value="disposed">廃棄</option>
+        </select>
+      </div>
+      <div class="form-group"><label>著者・メーカーなど</label><input type="text" id="item-author"></div>
+      <div class="form-group"><label>メモ</label><input type="text" id="item-note"></div>
+    </div>
+    <div class="label-print-box hidden" id="item-barcode-preview">
+      <div id="item-barcode-preview-name" style="font-weight:bold;"></div>
+      <svg id="item-barcode-svg"></svg>
+      <div id="item-barcode-preview-code"></div>
+    </div>
+    <div class="feature-actions">
+      <button type="button" class="primary" onclick="saveItem()">保存</button>
+      <button type="button" onclick="printItemLabel()">バーコードラベル印刷</button>
+      <button type="button" class="danger hidden" id="item-delete-btn" onclick="deleteItem()">削除</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 6. 利用者登録・編集 ==================== -->
+<div id="member-edit-modal" class="modal-overlay hidden">
+  <div class="modal-content" style="max-width:640px;">
+    <div class="modal-header">
+      <h2 id="member-edit-title">利用者を登録</h2>
+      <button type="button" onclick="closeModal('member-edit-modal')">閉じる</button>
+    </div>
+    <input type="hidden" id="member-id">
+    <div class="member-form-grid">
+      <div class="form-group"><label>氏名 *</label><input type="text" id="member-name"></div>
+      <div class="form-group"><label>フリガナ</label><input type="text" id="member-kana"></div>
+      <div class="form-group"><label>住所</label><input type="text" id="member-address"></div>
+      <div class="form-group"><label>電話番号</label><input type="tel" id="member-phone"></div>
+      <div class="form-group"><label>メールアドレス</label><input type="email" id="member-email"></div>
+      <div class="form-group"><label>生年月日</label><input type="date" id="member-birthdate"></div>
+      <div class="form-group"><label>会員番号</label><input type="text" id="member-code" readonly></div>
+      <div class="form-group"><label>有効期限</label><input type="date" id="member-expires"></div>
+      <div class="form-group"><label>メモ</label><input type="text" id="member-note"></div>
+    </div>
+    <div class="feature-actions">
+      <button type="button" class="primary" onclick="saveMember()">保存</button>
+      <button type="button" class="danger hidden" id="member-delete-btn" onclick="deleteMember()">削除</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 7. 詳細（物品・利用者） ==================== -->
+<div id="detail-modal" class="modal-overlay hidden">
+  <div class="modal-content" style="max-width:720px;">
+    <div class="modal-header">
+      <h2 id="detail-title">詳細</h2>
+      <button type="button" onclick="closeModal('detail-modal')">閉じる</button>
+    </div>
+    <div id="detail-body"></div>
+  </div>
+</div>
+
+<!-- ==================== 8. バーコード・カード読取 ==================== -->
+<div id="scanner-modal" class="modal-overlay hidden">
+  <div class="modal-content" style="max-width:560px;">
+    <div class="modal-header">
+      <h2 id="scanner-title">読み取り</h2>
+      <button type="button" onclick="closeScanner()">閉じる</button>
+    </div>
+    <div id="scanner-box" style="width:100%; min-height:280px; border:2px solid var(--border); border-radius:6px; background:var(--gray);"></div>
+    <p id="scanner-status" style="margin-top:8px; color:var(--red); font-weight:bold;"></p>
+    <div class="scan-row" style="margin-top:12px;">
+      <input type="text" id="scanner-manual-input" placeholder="コードを手入力">
+      <button type="button" class="primary" onclick="submitScannerManual()">決定</button>
+    </div>
+  </div>
+</div>
+
+<div id="print-area" class="hidden"></div>
+<div id="toast" class="hidden" style="position:fixed; left:50%; bottom:24px; transform:translateX(-50%); z-index:5000; background:var(--fg); color:var(--bg); font-weight:bold; padding:12px 20px; border-radius:8px; max-width:90vw; text-align:center;"></div>
+
+<script type="module">
+  // ==========================================================================
+  // 1. Firebase設定（新しいプロジェクトの設定をここに貼る）
+  //    空のままならテストモード（この端末のlocalStorageに保存）で動きます。
+  //    らぴレジとは別のプロジェクトにすることで、データは完全に分かれます。
+  // ==========================================================================
+  const FIREBASE_CONFIG = {
+    apiKey: "",
+    authDomain: "",
+    projectId: "",
+    storageBucket: "",
+    messagingSenderId: "",
+    appId: ""
+  };
+  const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
+  const APP_VERSION = "v1";
+
+  const FIRESTORE_RULES = [
+    'rules_version = \'2\';',
+    'service cloud.firestore {',
+    '  match /databases/{database}/documents {',
+    '    match /users/{uid}/{document=**} {',
+    '      allow read, write: if request.auth != null && request.auth.uid == uid;',
+    '    }',
+    '  }',
+    '}'
+  ].join('\n');
+
+  // ==========================================================================
+  // 2. 状態
+  // ==========================================================================
+  let items = [];
+  let members = [];
+  let loans = [];
+  let settings = { facilityName: "図書館", loanDays: 14, loanLimit: 5, selfPasscode: "" };
+  let currentCategory = "すべて";
+  let staffCart = [];        // 選択中の物品ID
+  let staffMemberId = null;  // 選択中の利用者ID
+  let selfFlow = null;       // { type, memberId, itemIds }
+  let selfDoneTimer = null;
+  let scannerTarget = null;
+  let scannerInstance = null;
+  let scannerBusy = false;
+
+  let fb = null;             // { auth, db, uid, fns }
+  let unsubscribers = [];
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
+  const nowIso = () => new Date().toISOString();
+  function fmtDate(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
+  }
+  function fmtDateTime(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    return fmtDate(iso) + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  function addDays(iso, days) {
+    const d = new Date(iso);
+    d.setDate(d.getDate() + Number(days || 0));
+    return d.toISOString();
+  }
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.add("hidden"), 3200);
+  }
+  function closeModal(id) { $(id).classList.add("hidden"); }
+  function openModal(id) { $(id).classList.remove("hidden"); }
+
+  // ==========================================================================
+  // 3. 保存（テストモード=localStorage / 本番=Firestore）
+  // ==========================================================================
+  const DEMO_KEY = "rapilibrary-demo-v1";
+  function persistDemo() {
+    localStorage.setItem(DEMO_KEY, JSON.stringify({ items, members, loans, settings }));
+  }
+  function loadDemo() {
+    try {
+      const raw = localStorage.getItem(DEMO_KEY);
+      if (raw) {
+        const data = JSON.parse(raw);
+        items = data.items || []; members = data.members || []; loans = data.loans || [];
+        settings = Object.assign(settings, data.settings || {});
+        return;
+      }
+    } catch (e) { /* 壊れていたら初期化 */ }
+    // 初回だけサンプルを入れる
+    const m1 = { id: uid(), name: "山田 太郎", kana: "ヤマダ タロウ", address: "東京都千代田区1-1-1", phone: "090-0000-0000", email: "", birthdate: "", code: "M00000001", expires: "", note: "", createdAt: nowIso() };
+    members = [m1];
+    items = [
+      { id: uid(), name: "吾輩は猫である", category: "小説", barcode: "RP10000001", location: "A棚 1段目", loanDays: "", manualStatus: "", author: "夏目漱石", note: "", createdAt: nowIso() },
+      { id: uid(), name: "走れメロス", category: "小説", barcode: "RP10000002", location: "A棚 1段目", loanDays: "", manualStatus: "", author: "太宰治", note: "", createdAt: nowIso() },
+      { id: uid(), name: "プロジェクター", category: "機材", barcode: "RP20000001", location: "事務室", loanDays: 3, manualStatus: "", author: "", note: "", createdAt: nowIso() }
+    ];
+    loans = [];
+    persistDemo();
+  }
+
+  async function saveRecord(kind, record) {
+    const list = kind === "items" ? items : kind === "members" ? members : loans;
+    const idx = list.findIndex((r) => r.id === record.id);
+    if (idx >= 0) list[idx] = record; else list.push(record);
+    if (DEMO_MODE) { persistDemo(); return; }
+    try {
+      const { doc, setDoc } = fb.fns;
+      await setDoc(doc(fb.db, "users", fb.uid, kind, record.id), record);
+    } catch (e) { handleWriteError(e); throw e; }
+  }
+  async function removeRecord(kind, id) {
+    if (kind === "items") items = items.filter((r) => r.id !== id);
+    if (kind === "members") members = members.filter((r) => r.id !== id);
+    if (kind === "loans") loans = loans.filter((r) => r.id !== id);
+    if (DEMO_MODE) { persistDemo(); return; }
+    try {
+      const { doc, deleteDoc } = fb.fns;
+      await deleteDoc(doc(fb.db, "users", fb.uid, kind, id));
+    } catch (e) { handleWriteError(e); throw e; }
+  }
+  async function saveSettingsRecord() {
+    if (DEMO_MODE) { persistDemo(); return; }
+    try {
+      const { doc, setDoc } = fb.fns;
+      await setDoc(doc(fb.db, "users", fb.uid, "settings", "main"), settings);
+    } catch (e) { handleWriteError(e); throw e; }
+  }
+  function handleWriteError(e) {
+    console.error(e);
+    if (String(e && e.code || "").includes("permission") || String(e && e.code || "").includes("unauthenticated")) {
+      $("auth-expired-banner").classList.remove("hidden");
+    } else {
+      toast("保存に失敗しました。通信状況を確認してください。");
+    }
+  }
+
+  // ==========================================================================
+  // 4. ログイン
+  // ==========================================================================
+  async function initFirebase() {
+    const appMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
+    const authMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
+    const fsMod = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+    const app = appMod.initializeApp(FIREBASE_CONFIG);
+    fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), uid: null, fns: Object.assign({}, authMod, fsMod) };
+    fb.fns.onAuthStateChanged(fb.auth, (user) => {
+      if (user) {
+        fb.uid = user.uid;
+        subscribeFirestore();
+        showStaffApp();
+      }
+    });
+  }
+  function subscribeFirestore() {
+    unsubscribers.forEach((u) => u());
+    unsubscribers = [];
+    const { collection, doc, onSnapshot } = fb.fns;
+    const bind = (kind, setter) => {
+      unsubscribers.push(onSnapshot(collection(fb.db, "users", fb.uid, kind), (snap) => {
+        setter(snap.docs.map((d) => Object.assign({ id: d.id }, d.data())));
+        renderAll();
+      }, handleWriteError));
+    };
+    bind("items", (v) => items = v);
+    bind("members", (v) => members = v);
+    bind("loans", (v) => loans = v);
+    unsubscribers.push(onSnapshot(doc(fb.db, "users", fb.uid, "settings", "main"), (snap) => {
+      if (snap.exists()) settings = Object.assign(settings, snap.data());
+      renderAll();
+    }, handleWriteError));
+  }
+  async function handleLogin() {
+    $("login-error").textContent = "";
+    if (DEMO_MODE) {
+      loadDemo();
+      showStaffApp();
+      return;
+    }
+    try {
+      if (!fb) await initFirebase();
+      await fb.fns.signInWithEmailAndPassword(fb.auth, $("login-email").value.trim(), $("login-password").value);
+    } catch (e) {
+      $("login-error").textContent = "ログインできませんでした。メールアドレスとパスワードを確認してください。";
+    }
+  }
+  async function handleLogout() {
+    if (!DEMO_MODE && fb) { try { await fb.fns.signOut(fb.auth); } catch (e) {} }
+    location.reload();
+  }
+  function showStaffApp() {
+    $("login-screen").classList.add("hidden");
+    $("self-app").classList.add("hidden");
+    $("staff-app").classList.remove("hidden");
+    $("demo-mode-badge").classList.toggle("hidden", !DEMO_MODE);
+    $("self-demo-badge").classList.toggle("hidden", !DEMO_MODE);
+    renderAll();
+  }
+  if (!DEMO_MODE) initFirebase().catch(() => { $("login-error").textContent = "Firebaseに接続できませんでした。設定を確認してください。"; });
+  else $("login-error").textContent = "テストモード：FIREBASE_CONFIGが未設定のため、この端末に保存されます。そのままログインしてください。";
+
+  // ==========================================================================
+  // 5. 貸出まわりの判定
+  // ==========================================================================
+  const itemById = (id) => items.find((i) => i.id === id);
+  const memberById = (id) => members.find((m) => m.id === id);
+  const activeLoanForItem = (itemId) => loans.find((l) => l.itemId === itemId && l.status === "active");
+  const activeLoansForMember = (memberId) => loans.filter((l) => l.memberId === memberId && l.status === "active");
+  const isOverdue = (loan) => loan.status === "active" && new Date(loan.dueAt) < new Date(new Date().toDateString());
+  const overdueDays = (loan) => Math.max(0, Math.floor((new Date(new Date().toDateString()) - new Date(new Date(loan.dueAt).toDateString())) / 86400000));
+  const loanDaysFor = (item) => Number(item.loanDays) > 0 ? Number(item.loanDays) : Number(settings.loanDays || 14);
+  const MANUAL_STATUS_LABEL = { repair: "修理中", lost: "紛失", disposed: "廃棄" };
+
+  function itemStatus(item) {
+    if (item.manualStatus) return { label: MANUAL_STATUS_LABEL[item.manualStatus] || item.manualStatus, cls: "off", lendable: false };
+    const loan = activeLoanForItem(item.id);
+    if (loan) {
+      if (isOverdue(loan)) return { label: "延滞中", cls: "overdue", lendable: false, loan };
+      return { label: "貸出中", cls: "out", lendable: false, loan };
+    }
+    return { label: "貸出可", cls: "", lendable: true };
+  }
+  function findItemByCode(code) {
+    const c = String(code || "").trim();
+    return items.find((i) => i.barcode && i.barcode === c) || items.find((i) => i.id === c);
+  }
+  function findMemberByCode(code) {
+    const c = String(code || "").trim();
+    return members.find((m) => m.code === c) || members.find((m) => m.id === c) ||
+      members.find((m) => m.phone && m.phone.replace(/[-\s]/g, "") === c.replace(/[-\s]/g, ""));
+  }
+  function nextMemberCode() {
+    let n = members.length + 1;
+    while (members.some((m) => m.code === "M" + String(n).padStart(8, "0"))) n++;
+    return "M" + String(n).padStart(8, "0");
+  }
+  function issueBarcodeValue() {
+    let code;
+    do {
+      code = "RP" + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 4).toUpperCase();
+    } while (items.some((i) => i.barcode === code));
+    return code;
+  }
+
+  async function doLoan(member, itemList, via) {
+    const created = [];
+    for (const item of itemList) {
+      const loan = {
+        id: uid(), itemId: item.id, itemName: item.name, barcode: item.barcode || "",
+        memberId: member.id, memberName: member.name, memberCode: member.code || "",
+        loanedAt: nowIso(), dueAt: addDays(nowIso(), loanDaysFor(item)),
+        returnedAt: "", status: "active", via: via || "staff", createdAt: nowIso()
+      };
+      await saveRecord("loans", loan);
+      created.push(loan);
+    }
+    return created;
+  }
+  async function doReturn(itemList) {
+    const done = [];
+    for (const item of itemList) {
+      const loan = activeLoanForItem(item.id);
+      if (!loan) continue;
+      const updated = Object.assign({}, loan, { status: "returned", returnedAt: nowIso() });
+      await saveRecord("loans", updated);
+      done.push(updated);
+    }
+    return done;
+  }
+  function validateLoan(member, itemList) {
+    if (!member) return "利用者が選択されていません。";
+    if (!itemList.length) return "物品が選択されていません。";
+    if (member.expires && new Date(member.expires) < new Date(new Date().toDateString())) return "会員有効期限が切れています。";
+    const notLendable = itemList.filter((i) => !itemStatus(i).lendable);
+    if (notLendable.length) return "貸出できない物品が含まれています：" + notLendable.map((i) => i.name + "（" + itemStatus(i).label + "）").join("、");
+    const current = activeLoansForMember(member.id).length;
+    if (current + itemList.length > Number(settings.loanLimit || 5)) {
+      return "貸出上限（" + settings.loanLimit + "点）を超えます。現在" + current + "点貸出中です。";
+    }
+    return "";
+  }
+
+  // ==========================================================================
+  // 6. スタッフ画面
+  // ==========================================================================
+  function renderAll() {
+    $("header-facility-name").textContent = settings.facilityName || "図書館";
+    $("self-facility-name").textContent = settings.facilityName || "図書館";
+    const overdueCount = loans.filter(isOverdue).length;
+    $("overdue-badge").textContent = "延滞 " + overdueCount + "件";
+    $("overdue-badge").style.color = overdueCount ? "var(--red)" : "";
+    renderCategoryTabs();
+    renderItemGrid();
+    renderStaffCart();
+    if (!$("admin-modal").classList.contains("hidden")) renderAdminTables();
+  }
+  function renderCategoryTabs() {
+    const cats = ["すべて", ...new Set(items.map((i) => i.category).filter(Boolean))];
+    if (!cats.includes(currentCategory)) currentCategory = "すべて";
+    $("category-tabs").innerHTML = cats.map((c) =>
+      `<button type="button" class="${c === currentCategory ? "primary" : ""}" onclick="setCategory('${esc(c)}')">${esc(c)}</button>`).join("");
+  }
+  function setCategory(c) { currentCategory = c; renderCategoryTabs(); renderItemGrid(); }
+  function renderItemGrid() {
+    const list = items
+      .filter((i) => currentCategory === "すべて" || i.category === currentCategory)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), "ja"));
+    $("item-grid").innerHTML = list.length ? list.map((item) => {
+      const st = itemStatus(item);
+      const selected = staffCart.includes(item.id);
+      return `<button type="button" class="product-btn" style="${selected ? "background:var(--fg);color:var(--bg);" : ""}" onclick="toggleStaffCart('${item.id}')">
+        <span class="p-name">${esc(item.name)}</span>
+        <span class="p-bottom"><span class="status-chip ${st.cls}">${st.label}</span><span class="p-stock">${esc(item.location || "")}</span></span>
+      </button>`;
+    }).join("") : `<p style="padding:16px;">物品が登録されていません。メニューの「物品」から登録してください。</p>`;
+  }
+  function toggleStaffCart(itemId) {
+    if (staffCart.includes(itemId)) staffCart = staffCart.filter((id) => id !== itemId);
+    else staffCart.push(itemId);
+    renderItemGrid(); renderStaffCart();
+  }
+  function clearStaffCart() {
+    staffCart = []; staffMemberId = null;
+    $("staff-member-search").value = "";
+    renderItemGrid(); renderStaffCart();
+  }
+  function renderStaffCart() {
+    const member = staffMemberId ? memberById(staffMemberId) : null;
+    if (member) {
+      const active = activeLoansForMember(member.id);
+      const overdue = active.filter(isOverdue).length;
+      $("staff-member-status").innerHTML = `<strong>${esc(member.name)}</strong>（${esc(member.code)}）貸出中 ${active.length}点` +
+        (overdue ? ` <span style="color:var(--red);font-weight:bold;">延滞 ${overdue}件</span>` : "") +
+        ` <button type="button" style="padding:2px 8px;font-size:12px;" onclick="openMemberDetail('${member.id}')">詳細・履歴</button>`;
+    } else {
+      $("staff-member-status").textContent = "利用者が選択されていません（返却のみの場合は不要）";
+    }
+    const list = staffCart.map(itemById).filter(Boolean);
+    $("staff-cart-list").innerHTML = list.length ? list.map((item) => {
+      const st = itemStatus(item);
+      const sub = st.loan ? `${esc(st.loan.memberName)} さんへ貸出中・返却予定 ${fmtDate(st.loan.dueAt)}` : esc(item.barcode || "");
+      return `<div class="cart-item">
+        <div class="cart-item-info">
+          <div class="cart-item-title">${esc(item.name)} <span class="status-chip ${st.cls}">${st.label}</span></div>
+          <div class="cart-item-sub">${sub}</div>
+        </div>
+        <div class="cart-item-actions"><button type="button" onclick="toggleStaffCart('${item.id}')">外す</button></div>
+      </div>`;
+    }).join("") : `<p style="padding:16px;color:var(--dark-gray);">物品を選んでください</p>`;
+    $("staff-cart-count").textContent = list.length + "点";
+    const lendable = list.filter((i) => itemStatus(i).lendable);
+    $("staff-due-date").textContent = lendable.length
+      ? fmtDate(addDays(nowIso(), Math.max(...lendable.map(loanDaysFor)))) : "-";
+  }
+  function searchStaffMember() {
+    const q = $("staff-member-search").value.trim();
+    if (!q) return;
+    const found = findMemberByCode(q) || members.find((m) => m.name.includes(q) || (m.kana || "").includes(q));
+    if (!found) { toast("利用者が見つかりませんでした。"); return; }
+    staffMemberId = found.id;
+    renderStaffCart();
+  }
+  async function confirmStaffLoan() {
+    const member = staffMemberId ? memberById(staffMemberId) : null;
+    const list = staffCart.map(itemById).filter(Boolean);
+    const err = validateLoan(member, list);
+    if (err) { toast(err); return; }
+    const overdue = activeLoansForMember(member.id).filter(isOverdue);
+    if (overdue.length && !confirm(member.name + " さんは延滞中の物品が" + overdue.length + "件あります。貸出を続けますか？")) return;
+    try {
+      const created = await doLoan(member, list, "staff");
+      toast(member.name + " さんへ" + created.length + "点貸し出しました。返却予定日は" + fmtDate(created[created.length - 1].dueAt) + "です。");
+      clearStaffCart(); renderAll();
+    } catch (e) { /* 保存失敗は通知済み */ }
+  }
+  async function confirmStaffReturn() {
+    const list = staffCart.map(itemById).filter(Boolean);
+    if (!list.length) { toast("物品が選択されていません。"); return; }
+    const notOut = list.filter((i) => !activeLoanForItem(i.id));
+    if (notOut.length) { toast("貸出中ではない物品が含まれています：" + notOut.map((i) => i.name).join("、")); return; }
+    try {
+      const done = await doReturn(list);
+      toast(done.length + "点の返却を受け付けました。");
+      clearStaffCart(); renderAll();
+    } catch (e) { /* 保存失敗は通知済み */ }
+  }
+
+  // ==========================================================================
+  // 7. メニュー（物品・利用者・貸出履歴・延滞・設定）
+  // ==========================================================================
+  function openAdminModal() { openModal("admin-modal"); renderAdminTables(); loadSettingsForm(); }
+  function closeAdminModal() { closeModal("admin-modal"); }
+  function switchAdminTab(tab) {
+    document.querySelectorAll("#admin-tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    ["items", "members", "loans", "overdue", "settings"].forEach((t) =>
+      $("admin-section-" + t).classList.toggle("active", t === tab));
+    renderAdminTables();
+  }
+  function renderAdminTables() { renderItemTable(); renderMemberTable(); renderLoanTable(); renderOverdueTable(); }
+
+  function renderItemTable() {
+    const q = ($("item-search").value || "").trim();
+    const list = items.filter((i) => !q || [i.name, i.barcode, i.category, i.location].some((v) => String(v || "").includes(q)))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), "ja"));
+    $("item-table-body").innerHTML = list.length ? list.map((item) => {
+      const st = itemStatus(item);
+      return `<tr>
+        <td><a href="#" class="member-code-link" onclick="openItemDetail('${item.id}');return false;">${esc(item.name)}</a></td>
+        <td>${esc(item.barcode || "-")}</td><td>${esc(item.category || "-")}</td>
+        <td><span class="status-chip ${st.cls}">${st.label}</span></td>
+        <td><button type="button" style="padding:4px 10px;font-size:13px;" onclick="openItemEdit('${item.id}')">編集</button></td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="5">物品がありません</td></tr>`;
+  }
+  function renderMemberTable() {
+    const q = ($("member-search").value || "").trim();
+    const list = members.filter((m) => !q || [m.name, m.kana, m.code, m.phone].some((v) => String(v || "").includes(q)))
+      .sort((a, b) => String(a.kana || a.name).localeCompare(String(b.kana || b.name), "ja"));
+    $("member-table-body").innerHTML = list.length ? list.map((m) => {
+      const active = activeLoansForMember(m.id);
+      const overdue = active.filter(isOverdue).length;
+      return `<tr>
+        <td><a href="#" class="member-code-link" onclick="openMemberDetail('${m.id}');return false;">${esc(m.name)}</a></td>
+        <td>${esc(m.code || "-")}</td><td>${esc(m.phone || "-")}</td>
+        <td>${active.length}点${overdue ? ` <span style="color:var(--red);font-weight:bold;">延滞${overdue}</span>` : ""}</td>
+        <td><button type="button" style="padding:4px 10px;font-size:13px;" onclick="openMemberEdit('${m.id}')">編集</button></td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="5">利用者がいません</td></tr>`;
+  }
+  function loanStatusCell(loan) {
+    if (loan.status === "returned") return `<span class="status-chip off">返却済み</span>`;
+    if (isOverdue(loan)) return `<span class="status-chip overdue">延滞中</span>`;
+    return `<span class="status-chip out">貸出中</span>`;
+  }
+  function renderLoanTable() {
+    const q = ($("loan-search").value || "").trim();
+    const filter = $("loan-status-filter").value;
+    const list = loans.filter((l) => {
+      if (filter === "overdue" ? !isOverdue(l) : filter && l.status !== filter) return false;
+      return !q || [l.itemName, l.memberName, l.barcode, l.memberCode].some((v) => String(v || "").includes(q));
+    }).sort((a, b) => String(b.loanedAt).localeCompare(String(a.loanedAt)));
+    $("loan-table-body").innerHTML = list.length ? list.map((l) => `<tr>
+      <td>${fmtDateTime(l.loanedAt)}</td>
+      <td><a href="#" class="member-code-link" onclick="openItemDetail('${l.itemId}');return false;">${esc(l.itemName)}</a></td>
+      <td><a href="#" class="member-code-link" onclick="openMemberDetail('${l.memberId}');return false;">${esc(l.memberName)}</a></td>
+      <td>${fmtDate(l.dueAt)}</td><td>${l.returnedAt ? fmtDateTime(l.returnedAt) : "-"}</td>
+      <td>${loanStatusCell(l)}</td>
+    </tr>`).join("") : `<tr><td colspan="6">貸出履歴がありません</td></tr>`;
+  }
+  function renderOverdueTable() {
+    const list = loans.filter(isOverdue).sort((a, b) => String(a.dueAt).localeCompare(String(b.dueAt)));
+    $("overdue-table-body").innerHTML = list.length ? list.map((l) => {
+      const m = memberById(l.memberId);
+      return `<tr>
+        <td style="color:var(--red);font-weight:bold;">${fmtDate(l.dueAt)}</td>
+        <td>${esc(l.itemName)}</td><td>${esc(l.memberName)}</td>
+        <td>${esc(m ? m.phone || "-" : "-")}</td>
+        <td style="color:var(--red);font-weight:bold;">${overdueDays(l)}日</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="5">延滞中の物品はありません</td></tr>`;
+  }
+
+  // ---- 物品 登録・編集・詳細 ----
+  function openItemEdit(id) {
+    const item = id ? itemById(id) : null;
+    $("item-edit-title").textContent = item ? "物品を編集" : "物品を登録";
+    $("item-id").value = item ? item.id : "";
+    $("item-name").value = item ? item.name || "" : "";
+    $("item-category").value = item ? item.category || "" : "";
+    $("item-barcode").value = item ? item.barcode || "" : "";
+    $("item-location").value = item ? item.location || "" : "";
+    $("item-loan-days").value = item ? item.loanDays || "" : "";
+    $("item-manual-status").value = item ? item.manualStatus || "" : "";
+    $("item-author").value = item ? item.author || "" : "";
+    $("item-note").value = item ? item.note || "" : "";
+    $("item-delete-btn").classList.toggle("hidden", !item);
+    renderItemBarcodePreview();
+    openModal("item-edit-modal");
+  }
+  function renderItemBarcodePreview() {
+    const code = $("item-barcode").value.trim();
+    const box = $("item-barcode-preview");
+    if (!code) { box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    $("item-barcode-preview-name").textContent = $("item-name").value.trim();
+    $("item-barcode-preview-code").textContent = code;
+    drawBarcode("#item-barcode-svg", code);
+  }
+  function drawBarcode(selector, code) {
+    try {
+      if (window.JsBarcode) JsBarcode(selector, code, { format: "CODE128", displayValue: false, height: 56, margin: 8 });
+    } catch (e) { /* 描画できない文字が含まれている場合 */ }
+  }
+  function issueItemBarcode() {
+    $("item-barcode").value = issueBarcodeValue();
+    renderItemBarcodePreview();
+    toast("バーコードを発行しました。保存すると物品に紐づきます。");
+  }
+  async function saveItem() {
+    const name = $("item-name").value.trim();
+    if (!name) { toast("物品名を入力してください。"); return; }
+    const barcode = $("item-barcode").value.trim();
+    const id = $("item-id").value || uid();
+    if (barcode && items.some((i) => i.barcode === barcode && i.id !== id)) {
+      toast("そのバーコードは別の物品に使われています。"); return;
+    }
+    const existing = itemById(id);
+    const record = {
+      id, name, category: $("item-category").value.trim(), barcode,
+      location: $("item-location").value.trim(),
+      loanDays: $("item-loan-days").value ? Number($("item-loan-days").value) : "",
+      manualStatus: $("item-manual-status").value,
+      author: $("item-author").value.trim(), note: $("item-note").value.trim(),
+      createdAt: existing ? existing.createdAt : nowIso()
+    };
+    try {
+      await saveRecord("items", record);
+      closeModal("item-edit-modal");
+      toast("物品を保存しました。");
+      renderAll();
+    } catch (e) {}
+  }
+  async function deleteItem() {
+    const id = $("item-id").value;
+    const item = itemById(id);
+    if (!item) return;
+    if (activeLoanForItem(id)) { toast("貸出中の物品は削除できません。先に返却してください。"); return; }
+    if (!confirm("「" + item.name + "」を削除しますか？貸出履歴は残ります。")) return;
+    try {
+      await removeRecord("items", id);
+      staffCart = staffCart.filter((x) => x !== id);
+      closeModal("item-edit-modal");
+      renderAll();
+    } catch (e) {}
+  }
+  function printItemLabel() {
+    const code = $("item-barcode").value.trim();
+    if (!code) { toast("先にバーコードを読み取るか発行してください。"); return; }
+    printLabelHtml($("item-name").value.trim(), code);
+  }
+  function printLabelHtml(name, code) {
+    $("print-area").innerHTML = `<div class="label-print-box">
+      <div style="font-weight:bold;">${esc(name)}</div>
+      <svg id="print-barcode-svg"></svg>
+      <div>${esc(code)}</div>
+    </div>`;
+    $("print-area").classList.remove("hidden");
+    drawBarcode("#print-barcode-svg", code);
+    window.print();
+    setTimeout(() => $("print-area").classList.add("hidden"), 500);
+  }
+  function openItemDetail(id) {
+    const item = itemById(id);
+    if (!item) { toast("物品が見つかりません（削除済みの可能性があります）。"); return; }
+    const st = itemStatus(item);
+    const history = loans.filter((l) => l.itemId === id).sort((a, b) => String(b.loanedAt).localeCompare(String(a.loanedAt)));
+    $("detail-title").textContent = item.name;
+    $("detail-body").innerHTML = `
+      <div class="member-stat-grid">
+        <div class="member-stat"><div class="member-stat-label">状態</div><div class="member-stat-value">${st.label}</div></div>
+        <div class="member-stat"><div class="member-stat-label">カテゴリ</div><div class="member-stat-value">${esc(item.category || "-")}</div></div>
+        <div class="member-stat"><div class="member-stat-label">保管場所</div><div class="member-stat-value">${esc(item.location || "-")}</div></div>
+        <div class="member-stat"><div class="member-stat-label">貸出回数</div><div class="member-stat-value">${history.length}回</div></div>
+      </div>
+      ${st.loan ? `<p style="margin:10px 0;">貸出先：<strong>${esc(st.loan.memberName)}</strong> さん（返却予定 ${fmtDate(st.loan.dueAt)}）</p>` : ""}
+      ${item.barcode ? `<div class="label-print-box"><div style="font-weight:bold;">${esc(item.name)}</div><svg id="detail-barcode-svg"></svg><div>${esc(item.barcode)}</div></div>` : ""}
+      <div class="feature-actions">
+        <button type="button" onclick="closeModal('detail-modal');openItemEdit('${item.id}')">編集</button>
+        ${item.barcode ? `<button type="button" onclick="printLabelHtml('${esc(item.name)}','${esc(item.barcode)}')">バーコードラベル印刷</button>` : ""}
+      </div>
+      <h3 style="margin:16px 0 8px;">貸出履歴</h3>
+      <div class="member-table-wrap"><table>
+        <thead><tr><th>貸出日</th><th>利用者</th><th>返却予定日</th><th>返却日</th><th>状態</th></tr></thead>
+        <tbody>${history.length ? history.map((l) => `<tr><td>${fmtDateTime(l.loanedAt)}</td><td>${esc(l.memberName)}</td><td>${fmtDate(l.dueAt)}</td><td>${l.returnedAt ? fmtDateTime(l.returnedAt) : "-"}</td><td>${loanStatusCell(l)}</td></tr>`).join("") : `<tr><td colspan="5">履歴がありません</td></tr>`}</tbody>
+      </table></div>`;
+    openModal("detail-modal");
+    if (item.barcode) drawBarcode("#detail-barcode-svg", item.barcode);
+  }
+
+  // ---- 利用者 登録・編集・詳細 ----
+  function openMemberEdit(id) {
+    const m = id ? memberById(id) : null;
+    $("member-edit-title").textContent = m ? "利用者を編集" : "利用者を登録";
+    $("member-id").value = m ? m.id : "";
+    $("member-name").value = m ? m.name || "" : "";
+    $("member-kana").value = m ? m.kana || "" : "";
+    $("member-address").value = m ? m.address || "" : "";
+    $("member-phone").value = m ? m.phone || "" : "";
+    $("member-email").value = m ? m.email || "" : "";
+    $("member-birthdate").value = m ? m.birthdate || "" : "";
+    $("member-code").value = m ? m.code || "" : nextMemberCode();
+    $("member-expires").value = m ? m.expires || "" : "";
+    $("member-note").value = m ? m.note || "" : "";
+    $("member-delete-btn").classList.toggle("hidden", !m);
+    openModal("member-edit-modal");
+  }
+  async function saveMember() {
+    const name = $("member-name").value.trim();
+    if (!name) { toast("氏名を入力してください。"); return; }
+    const id = $("member-id").value || uid();
+    const existing = memberById(id);
+    const record = {
+      id, name, kana: $("member-kana").value.trim(), address: $("member-address").value.trim(),
+      phone: $("member-phone").value.trim(), email: $("member-email").value.trim(),
+      birthdate: $("member-birthdate").value, code: $("member-code").value.trim() || nextMemberCode(),
+      expires: $("member-expires").value, note: $("member-note").value.trim(),
+      createdAt: existing ? existing.createdAt : nowIso()
+    };
+    try {
+      await saveRecord("members", record);
+      closeModal("member-edit-modal");
+      toast("利用者を保存しました。");
+      renderAll();
+    } catch (e) {}
+  }
+  async function deleteMember() {
+    const id = $("member-id").value;
+    const m = memberById(id);
+    if (!m) return;
+    if (activeLoansForMember(id).length) { toast("貸出中の物品がある利用者は削除できません。"); return; }
+    if (!confirm("「" + m.name + "」を削除しますか？貸出履歴は残ります。")) return;
+    try {
+      await removeRecord("members", id);
+      if (staffMemberId === id) staffMemberId = null;
+      closeModal("member-edit-modal");
+      renderAll();
+    } catch (e) {}
+  }
+  function memberCardHtml(m, prefix) {
+    return `<div class="member-card-print">
+      <div style="font-weight:bold;font-size:18px;">${esc(settings.facilityName || "図書館")} 利用者カード</div>
+      <div class="qr-box" id="${prefix}-qr"></div>
+      <div style="font-weight:bold;">${esc(m.name)}</div>
+      <svg id="${prefix}-barcode"></svg>
+      <div>${esc(m.code || "")}</div>
+    </div>`;
+  }
+  function drawMemberCard(m, prefix) {
+    const qrBox = $(prefix + "-qr");
+    if (qrBox && window.QRCode) {
+      qrBox.innerHTML = "";
+      new QRCode(qrBox, { text: m.code || m.id, width: 140, height: 140 });
+    }
+    if (m.code) drawBarcode("#" + prefix + "-barcode", m.code);
+  }
+  function printMemberCard(id) {
+    const m = memberById(id);
+    if (!m) return;
+    $("print-area").innerHTML = memberCardHtml(m, "print-card");
+    $("print-area").classList.remove("hidden");
+    drawMemberCard(m, "print-card");
+    window.print();
+    setTimeout(() => $("print-area").classList.add("hidden"), 500);
+  }
+  function openMemberDetail(id) {
+    const m = memberById(id);
+    if (!m) { toast("利用者が見つかりません（削除済みの可能性があります）。"); return; }
+    const history = loans.filter((l) => l.memberId === id).sort((a, b) => String(b.loanedAt).localeCompare(String(a.loanedAt)));
+    const active = history.filter((l) => l.status === "active");
+    $("detail-title").textContent = m.name;
+    $("detail-body").innerHTML = `
+      <div class="member-stat-grid">
+        <div class="member-stat"><div class="member-stat-label">会員番号</div><div class="member-stat-value">${esc(m.code || "-")}</div></div>
+        <div class="member-stat"><div class="member-stat-label">貸出中</div><div class="member-stat-value">${active.length}点</div></div>
+        <div class="member-stat"><div class="member-stat-label">電話番号</div><div class="member-stat-value">${esc(m.phone || "-")}</div></div>
+        <div class="member-stat"><div class="member-stat-label">有効期限</div><div class="member-stat-value">${m.expires ? fmtDate(m.expires) : "-"}</div></div>
+      </div>
+      <p style="margin:10px 0;">住所：${esc(m.address || "-")}${m.email ? "<br>メール：" + esc(m.email) : ""}${m.note ? "<br>メモ：" + esc(m.note) : ""}</p>
+      ${memberCardHtml(m, "detail-card")}
+      <div class="feature-actions">
+        <button type="button" onclick="closeModal('detail-modal');openMemberEdit('${m.id}')">編集</button>
+        <button type="button" onclick="printMemberCard('${m.id}')">カード印刷</button>
+      </div>
+      <h3 style="margin:16px 0 8px;">借りたもの（履歴）</h3>
+      <div class="member-table-wrap"><table>
+        <thead><tr><th>貸出日</th><th>物品</th><th>返却予定日</th><th>返却日</th><th>状態</th></tr></thead>
+        <tbody>${history.length ? history.map((l) => `<tr><td>${fmtDateTime(l.loanedAt)}</td><td>${esc(l.itemName)}</td><td>${fmtDate(l.dueAt)}</td><td>${l.returnedAt ? fmtDateTime(l.returnedAt) : "-"}</td><td>${loanStatusCell(l)}</td></tr>`).join("") : `<tr><td colspan="5">履歴がありません</td></tr>`}</tbody>
+      </table></div>`;
+    openModal("detail-modal");
+    drawMemberCard(m, "detail-card");
+  }
+
+  // ---- 設定・バックアップ ----
+  function loadSettingsForm() {
+    $("set-facility-name").value = settings.facilityName || "";
+    $("set-loan-days").value = settings.loanDays || 14;
+    $("set-loan-limit").value = settings.loanLimit || 5;
+    $("set-self-passcode").value = settings.selfPasscode || "";
+    $("firebase-status").textContent = DEMO_MODE
+      ? "現在はテストモードです（この端末のlocalStorageに保存中）。"
+      : "Firebase接続中：" + FIREBASE_CONFIG.projectId;
+    $("firestore-rules-text").value = FIRESTORE_RULES;
+  }
+  async function saveSettings() {
+    settings = {
+      facilityName: $("set-facility-name").value.trim() || "図書館",
+      loanDays: Math.max(1, Number($("set-loan-days").value) || 14),
+      loanLimit: Math.max(1, Number($("set-loan-limit").value) || 5),
+      selfPasscode: $("set-self-passcode").value.trim()
+    };
+    try { await saveSettingsRecord(); toast("設定を保存しました。"); renderAll(); } catch (e) {}
+  }
+  function downloadFile(name, text, type) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: type || "application/json" }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function exportBackup() {
+    downloadFile("rapilibrary-backup-" + fmtDate(nowIso()).replace(/\//g, "-") + ".json",
+      JSON.stringify({ app: "rapilibrary", version: APP_VERSION, exportedAt: nowIso(), items, members, loans, settings }, null, 2));
+  }
+  async function importBackup(input) {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!Array.isArray(data.items) || !Array.isArray(data.members) || !Array.isArray(data.loans)) throw new Error("format");
+      if (!confirm("バックアップを取り込むと現在のデータに上書き・追加されます。続けますか？")) return;
+      for (const r of data.items) await saveRecord("items", r);
+      for (const r of data.members) await saveRecord("members", r);
+      for (const r of data.loans) await saveRecord("loans", r);
+      if (data.settings) { settings = Object.assign(settings, data.settings); await saveSettingsRecord(); }
+      toast("バックアップを取り込みました。");
+      renderAll(); loadSettingsForm();
+    } catch (e) { toast("バックアップファイルを読み込めませんでした。"); }
+  }
+  function exportLoansCsv() {
+    const rows = [["貸出日", "物品名", "バーコード", "利用者", "会員番号", "返却予定日", "返却日", "状態"]];
+    loans.slice().sort((a, b) => String(a.loanedAt).localeCompare(String(b.loanedAt))).forEach((l) => {
+      rows.push([fmtDateTime(l.loanedAt), l.itemName, l.barcode, l.memberName, l.memberCode,
+        fmtDate(l.dueAt), l.returnedAt ? fmtDateTime(l.returnedAt) : "",
+        l.status === "returned" ? "返却済み" : isOverdue(l) ? "延滞中" : "貸出中"]);
+    });
+    const csv = "﻿" + rows.map((r) => r.map((c) => '"' + String(c ?? "").replace(/"/g, '""') + '"').join(",")).join("\r\n");
+    downloadFile("rapilibrary-loans.csv", csv, "text/csv");
+  }
+  function copyFirestoreRules() {
+    navigator.clipboard.writeText(FIRESTORE_RULES).then(() => toast("Firestoreルールをコピーしました。")).catch(() => toast("コピーできませんでした。手動で選択してください。"));
+  }
+
+  // ==========================================================================
+  // 8. セルフ端末（借りる・返す・利用者登録）
+  // ==========================================================================
+  function enterSelfMode() {
+    $("staff-app").classList.add("hidden");
+    $("self-app").classList.remove("hidden");
+    backToSelfHome();
+  }
+  function exitSelfMode() {
+    if (settings.selfPasscode) {
+      const input = prompt("スタッフ画面に戻るにはパスコードを入力してください。");
+      if (input !== settings.selfPasscode) { toast("パスコードが違います。"); return; }
+    }
+    clearTimeout(selfDoneTimer);
+    $("self-app").classList.add("hidden");
+    $("staff-app").classList.remove("hidden");
+    renderAll();
+  }
+  function backToSelfHome() {
+    clearTimeout(selfDoneTimer);
+    selfFlow = null;
+    $("self-flow").classList.add("hidden");
+    $("self-home").classList.remove("hidden");
+  }
+  function startSelfFlow(type) {
+    selfFlow = { type, memberId: null, itemIds: [] };
+    $("self-home").classList.add("hidden");
+    $("self-flow").classList.remove("hidden");
+    if (type === "borrow") renderSelfBorrowMember();
+    else if (type === "return") renderSelfReturn();
+    else renderSelfRegister();
+  }
+  function selfBackButton() {
+    return `<button type="button" style="margin-bottom:16px;" onclick="backToSelfHome()">最初に戻る</button>`;
+  }
+  function selfItemListHtml() {
+    const list = selfFlow.itemIds.map(itemById).filter(Boolean);
+    if (!list.length) return `<p style="padding:16px;color:var(--dark-gray);text-align:center;">物品がまだ読み取られていません</p>`;
+    return `<div class="cart-list" style="border:2px solid var(--border);border-radius:8px;">` + list.map((item) => {
+      const st = itemStatus(item);
+      const sub = selfFlow.type === "return" && st.loan
+        ? `${esc(st.loan.memberName)} さんの借りたもの・返却予定 ${fmtDate(st.loan.dueAt)}`
+        : `返却予定 ${fmtDate(addDays(nowIso(), loanDaysFor(item)))}`;
+      return `<div class="cart-item">
+        <div class="cart-item-info">
+          <div class="cart-item-title">${esc(item.name)} <span class="status-chip ${st.cls}">${st.label}</span></div>
+          <div class="cart-item-sub">${sub}</div>
+        </div>
+        <div class="cart-item-actions"><button type="button" onclick="removeSelfItem('${item.id}')">外す</button></div>
+      </div>`;
+    }).join("") + `</div>`;
+  }
+  function removeSelfItem(id) {
+    selfFlow.itemIds = selfFlow.itemIds.filter((x) => x !== id);
+    if (selfFlow.type === "borrow") renderSelfBorrowItems(); else renderSelfReturn();
+  }
+  function addSelfItemByCode(code) {
+    const item = findItemByCode(code);
+    if (!item) { toast("物品が見つかりませんでした。バーコードを確認してください。"); return; }
+    if (selfFlow.itemIds.includes(item.id)) { toast("その物品はすでに読み取られています。"); return; }
+    if (selfFlow.type === "borrow" && !itemStatus(item).lendable) {
+      toast("「" + item.name + "」は" + itemStatus(item).label + "のため借りられません。"); return;
+    }
+    if (selfFlow.type === "return" && !activeLoanForItem(item.id)) {
+      toast("「" + item.name + "」は貸出中ではありません。"); return;
+    }
+    selfFlow.itemIds.push(item.id);
+    if (selfFlow.type === "borrow") renderSelfBorrowItems(); else renderSelfReturn();
+  }
+
+  // ---- 借りる ----
+  function renderSelfBorrowMember() {
+    $("self-flow-content").innerHTML = selfBackButton() + `
+      <h2>利用者カードを読み取ってください</h2>
+      <div class="feature-actions" style="justify-content:center;margin-bottom:16px;">
+        <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('self-member')">カードを読み取る</button>
+      </div>
+      <div class="scan-row">
+        <input type="text" id="self-member-input" placeholder="会員番号・電話番号を入力">
+        <button type="button" onclick="submitSelfMemberInput()">決定</button>
+      </div>
+      <p style="text-align:center;color:var(--dark-gray);">カードをお持ちでない方は、最初の画面の「利用者登録」から登録してください。</p>`;
+  }
+  function submitSelfMemberInput() { setSelfMember($("self-member-input").value); }
+  function setSelfMember(code) {
+    const member = findMemberByCode(code);
+    if (!member) { toast("利用者が見つかりませんでした。会員番号を確認してください。"); return; }
+    selfFlow.memberId = member.id;
+    renderSelfBorrowItems();
+  }
+  function renderSelfBorrowItems() {
+    const member = memberById(selfFlow.memberId);
+    const active = activeLoansForMember(member.id);
+    const overdue = active.filter(isOverdue);
+    $("self-flow-content").innerHTML = selfBackButton() + `
+      <h2>${esc(member.name)} さん</h2>
+      <p style="text-align:center;margin-bottom:12px;">現在 ${active.length}点貸出中（上限 ${settings.loanLimit}点）</p>
+      ${overdue.length ? `<p style="text-align:center;color:var(--red);font-weight:bold;margin-bottom:12px;">返却期限を過ぎているものが${overdue.length}件あります。先に返却をお願いします。</p>` : ""}
+      <div class="feature-actions" style="justify-content:center;margin-bottom:16px;">
+        <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('self-item')">物品のバーコードを読み取る</button>
+      </div>
+      <div class="scan-row">
+        <input type="text" id="self-item-input" placeholder="バーコードを手入力">
+        <button type="button" onclick="addSelfItemByCode(document.getElementById('self-item-input').value)">追加</button>
+      </div>
+      ${selfItemListHtml()}
+      <div class="action-buttons" style="grid-template-columns:1fr;margin-top:16px;">
+        <button type="button" class="primary" style="font-size:22px;padding:18px;" onclick="confirmSelfBorrow()">借りる（${selfFlow.itemIds.length}点）</button>
+      </div>`;
+  }
+  async function confirmSelfBorrow() {
+    const member = memberById(selfFlow.memberId);
+    const list = selfFlow.itemIds.map(itemById).filter(Boolean);
+    const err = validateLoan(member, list);
+    if (err) { toast(err); return; }
+    if (activeLoansForMember(member.id).some(isOverdue)) {
+      toast("返却期限を過ぎているものがあるため、新しく借りられません。スタッフにお声がけください。");
+      return;
+    }
+    try {
+      const created = await doLoan(member, list, "self");
+      renderSelfDone("貸出が完了しました",
+        created.map((l) => `<div class="cart-item"><div class="cart-item-info">
+          <div class="cart-item-title">${esc(l.itemName)}</div>
+          <div class="cart-item-sub">返却予定日 ${fmtDate(l.dueAt)}</div>
+        </div></div>`).join(""));
+      renderAll();
+    } catch (e) {}
+  }
+
+  // ---- 返す ----
+  function renderSelfReturn() {
+    $("self-flow-content").innerHTML = selfBackButton() + `
+      <h2>返す物品のバーコードを読み取ってください</h2>
+      <div class="feature-actions" style="justify-content:center;margin-bottom:16px;">
+        <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('self-item')">バーコードを読み取る</button>
+      </div>
+      <div class="scan-row">
+        <input type="text" id="self-item-input" placeholder="バーコードを手入力">
+        <button type="button" onclick="addSelfItemByCode(document.getElementById('self-item-input').value)">追加</button>
+      </div>
+      ${selfItemListHtml()}
+      <div class="action-buttons" style="grid-template-columns:1fr;margin-top:16px;">
+        <button type="button" class="primary" style="font-size:22px;padding:18px;" onclick="confirmSelfReturn()">返す（${selfFlow.itemIds.length}点）</button>
+      </div>`;
+  }
+  async function confirmSelfReturn() {
+    const list = selfFlow.itemIds.map(itemById).filter(Boolean);
+    if (!list.length) { toast("物品が読み取られていません。"); return; }
+    try {
+      const done = await doReturn(list);
+      renderSelfDone("返却が完了しました",
+        done.map((l) => `<div class="cart-item"><div class="cart-item-info">
+          <div class="cart-item-title">${esc(l.itemName)}</div>
+          <div class="cart-item-sub">ありがとうございました</div>
+        </div></div>`).join(""));
+      renderAll();
+    } catch (e) {}
+  }
+
+  // ---- 利用者登録 ----
+  function renderSelfRegister() {
+    $("self-flow-content").innerHTML = selfBackButton() + `
+      <h2>利用者登録</h2>
+      <div class="member-form-grid">
+        <div class="form-group"><label>氏名 *</label><input type="text" id="reg-name"></div>
+        <div class="form-group"><label>フリガナ</label><input type="text" id="reg-kana"></div>
+        <div class="form-group"><label>住所</label><input type="text" id="reg-address"></div>
+        <div class="form-group"><label>電話番号 *</label><input type="tel" id="reg-phone"></div>
+        <div class="form-group"><label>メールアドレス</label><input type="email" id="reg-email"></div>
+        <div class="form-group"><label>生年月日</label><input type="date" id="reg-birthdate"></div>
+      </div>
+      <div class="action-buttons" style="grid-template-columns:1fr;margin-top:16px;">
+        <button type="button" class="primary" style="font-size:22px;padding:18px;" onclick="confirmSelfRegister()">登録する</button>
+      </div>`;
+  }
+  async function confirmSelfRegister() {
+    const name = $("reg-name").value.trim();
+    const phone = $("reg-phone").value.trim();
+    if (!name) { toast("氏名を入力してください。"); return; }
+    if (!phone) { toast("電話番号を入力してください。"); return; }
+    const existing = members.find((m) => m.phone && m.phone.replace(/[-\s]/g, "") === phone.replace(/[-\s]/g, ""));
+    if (existing) {
+      toast("その電話番号はすでに登録されています（会員番号 " + existing.code + "）。");
+      return;
+    }
+    const member = {
+      id: uid(), name, kana: $("reg-kana").value.trim(), address: $("reg-address").value.trim(),
+      phone, email: $("reg-email").value.trim(), birthdate: $("reg-birthdate").value,
+      code: nextMemberCode(), expires: "", note: "", createdAt: nowIso()
+    };
+    try {
+      await saveRecord("members", member);
+      $("self-flow-content").innerHTML = `
+        <h2>登録が完了しました</h2>
+        <p style="text-align:center;margin-bottom:8px;">このカードを印刷するか、画面を保存してください。次回からカードの読み取りで借りられます。</p>
+        ${memberCardHtml(member, "reg-card")}
+        <div class="feature-actions" style="justify-content:center;">
+          <button type="button" onclick="printMemberCard('${member.id}')">カードを印刷</button>
+          <button type="button" class="primary" style="font-size:20px;padding:14px 28px;" onclick="backToSelfHome()">最初に戻る</button>
+        </div>`;
+      drawMemberCard(member, "reg-card");
+      renderAll();
+    } catch (e) {}
+  }
+  function renderSelfDone(title, listHtml) {
+    $("self-flow-content").innerHTML = `
+      <h2>${esc(title)}</h2>
+      <div class="cart-list" style="border:2px solid var(--border);border-radius:8px;">${listHtml}</div>
+      <div class="action-buttons" style="grid-template-columns:1fr;margin-top:16px;">
+        <button type="button" class="primary" style="font-size:22px;padding:18px;" onclick="backToSelfHome()">最初に戻る</button>
+      </div>`;
+    clearTimeout(selfDoneTimer);
+    selfDoneTimer = setTimeout(backToSelfHome, 20000);
+  }
+
+  // ==========================================================================
+  // 9. バーコード・カード読み取り
+  // ==========================================================================
+  const SCANNER_TITLES = {
+    "staff-item": "物品のバーコード読み取り",
+    "staff-member": "利用者カード読み取り",
+    "item-barcode": "物品バーコード読み取り",
+    "self-member": "利用者カード読み取り",
+    "self-item": "物品のバーコード読み取り"
+  };
+  async function openScanner(target) {
+    scannerTarget = target;
+    scannerBusy = false;
+    $("scanner-title").textContent = SCANNER_TITLES[target] || "読み取り";
+    $("scanner-status").textContent = "";
+    $("scanner-manual-input").value = "";
+    openModal("scanner-modal");
+    if (!window.Html5Qrcode) {
+      $("scanner-status").textContent = "読み取り機能を読み込めませんでした。コードを手入力してください。";
+      return;
+    }
+    try {
+      if (!scannerInstance) scannerInstance = new Html5Qrcode("scanner-box");
+      if (scannerInstance.isScanning) await scannerInstance.stop();
+      await scannerInstance.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 280, height: 200 } },
+        (decoded) => { if (!scannerBusy) { scannerBusy = true; routeScanResult(decoded); } },
+        () => {}
+      );
+    } catch (e) {
+      $("scanner-status").textContent = "カメラを起動できません。カメラの許可を確認するか、コードを手入力してください。";
+    }
+  }
+  async function closeScanner() {
+    closeModal("scanner-modal");
+    scannerTarget = null;
+    if (scannerInstance && scannerInstance.isScanning) {
+      try { await scannerInstance.stop(); } catch (e) {}
+    }
+  }
+  function submitScannerManual() {
+    const code = $("scanner-manual-input").value.trim();
+    if (!code) { toast("コードを入力してください。"); return; }
+    routeScanResult(code);
+  }
+  async function routeScanResult(code) {
+    const target = scannerTarget;
+    await closeScanner();
+    if (target === "staff-item") {
+      const item = findItemByCode(code);
+      if (!item) { toast("物品が見つかりませんでした。"); return; }
+      if (!staffCart.includes(item.id)) staffCart.push(item.id);
+      renderItemGrid(); renderStaffCart();
+    } else if (target === "staff-member") {
+      const member = findMemberByCode(code);
+      if (!member) { toast("利用者が見つかりませんでした。"); return; }
+      staffMemberId = member.id;
+      renderStaffCart();
+    } else if (target === "item-barcode") {
+      $("item-barcode").value = String(code).trim();
+      renderItemBarcodePreview();
+    } else if (target === "self-member") {
+      setSelfMember(code);
+    } else if (target === "self-item") {
+      addSelfItemByCode(code);
+    }
+  }
+
+  // ==========================================================================
+  // 10. 画面のボタンから呼べるようにする
+  // ==========================================================================
+  Object.assign(window, {
+    handleLogin, handleLogout, setCategory, toggleStaffCart, clearStaffCart,
+    searchStaffMember, confirmStaffLoan, confirmStaffReturn,
+    openAdminModal, closeAdminModal, switchAdminTab,
+    renderItemTable, renderMemberTable, renderLoanTable,
+    openItemEdit, saveItem, deleteItem, issueItemBarcode, renderItemBarcodePreview,
+    printItemLabel, printLabelHtml, openItemDetail,
+    openMemberEdit, saveMember, deleteMember, openMemberDetail, printMemberCard,
+    saveSettings, exportBackup, importBackup, exportLoansCsv, copyFirestoreRules,
+    enterSelfMode, exitSelfMode, backToSelfHome, startSelfFlow,
+    submitSelfMemberInput, renderSelfBorrowItems, confirmSelfBorrow,
+    confirmSelfReturn, confirmSelfRegister, removeSelfItem, addSelfItemByCode,
+    openScanner, closeScanner, submitScannerManual, closeModal
+  });
+</script>
+</body>
+</html>
