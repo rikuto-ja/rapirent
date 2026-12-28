@@ -793,6 +793,7 @@ tr.prod-drag-over {
 
 <style>
   /* らぴレント追加分（らぴレジのUIに合わせた最小限の追加） */
+  #self-call-overlay { position:fixed; top:0; left:0; right:0; bottom:0; background:var(--bg); z-index:2100; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; padding:20px; }
   .self-home { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:20px; padding:24px; }
   .self-home h2 { font-size:28px; text-align:center; }
   .self-big-buttons { display:grid; grid-template-columns:repeat(3,1fr); gap:20px; width:100%; max-width:960px; }
@@ -893,6 +894,8 @@ tr.prod-drag-over {
   </div>
 </div>
 
+<div id="self-call-overlay" class="hidden"></div>
+
 <div id="staff-call-overlay" class="hidden">
   <div id="staff-call-notice">
     <div id="staff-call-title">セルフ端末から呼び出しがあります</div>
@@ -968,6 +971,9 @@ tr.prod-drag-over {
         <div class="form-group"><label>1人あたり貸出上限（点）</label><input type="number" id="set-loan-limit" min="1"></div>
         <div class="form-group"><label>セルフ端末から戻る時のパスコード（空欄なら不要）</label><input type="text" id="set-self-passcode" inputmode="numeric"></div>
       </div>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:bold;margin:10px 0;">
+        <input type="checkbox" id="set-slip-enabled" style="width:auto;"> 貸出・返却の明細を発行する
+      </label>
       <div class="feature-panel">
         <h3>セルフ端末</h3>
         <label style="display:flex;align-items:center;gap:8px;font-weight:bold;margin:10px 0;">
@@ -1112,7 +1118,7 @@ tr.prod-drag-over {
     measurementId: "G-8X08YW7V4V"
   };
   const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
-  const APP_VERSION = "v5";
+  const APP_VERSION = "v6";
 
   // ==========================================================================
   // 2. 状態
@@ -1134,7 +1140,7 @@ tr.prod-drag-over {
     email: { show: true, required: false },
     birthdate: { show: true, required: false }
   });
-  let settings = { facilityName: "図書館", loanDays: 14, loanLimit: 5, selfPasscode: "", selfRegisterEnabled: true, regFields: defaultRegFields() };
+  let settings = { facilityName: "図書館", loanDays: 14, loanLimit: 5, selfPasscode: "", selfRegisterEnabled: true, slipEnabled: true, regFields: defaultRegFields() };
   let staffFlow = null;      // { type, memberId, itemIds }
   let lastSlip = null;       // { kind: "loan"|"return", loans: [...] }
   let staffCall = { active: false, at: "" };
@@ -1210,13 +1216,14 @@ tr.prod-drag-over {
       .map((r) => Object.assign({}, r, { id: String(r.id) }));
   }
   function sanitizeSettings(raw) {
-    const out = { facilityName: "図書館", loanDays: 14, loanLimit: 5, selfPasscode: "", selfRegisterEnabled: true, regFields: defaultRegFields() };
+    const out = { facilityName: "図書館", loanDays: 14, loanLimit: 5, selfPasscode: "", selfRegisterEnabled: true, slipEnabled: true, regFields: defaultRegFields() };
     if (raw && typeof raw === "object") {
       if (raw.facilityName) out.facilityName = String(raw.facilityName);
       if (Number.isInteger(Number(raw.loanDays)) && Number(raw.loanDays) >= 1) out.loanDays = Number(raw.loanDays);
       if (Number.isInteger(Number(raw.loanLimit)) && Number(raw.loanLimit) >= 1) out.loanLimit = Number(raw.loanLimit);
       if (raw.selfPasscode !== undefined) out.selfPasscode = String(raw.selfPasscode || "");
       if (raw.selfRegisterEnabled !== undefined) out.selfRegisterEnabled = !!raw.selfRegisterEnabled;
+      if (raw.slipEnabled !== undefined) out.slipEnabled = !!raw.slipEnabled;
       if (raw.regFields && typeof raw.regFields === "object") {
         REG_FIELDS.forEach(({ key }) => {
           const f = raw.regFields[key];
@@ -1276,6 +1283,123 @@ tr.prod-drag-over {
     try { persistDemo(); } catch (e) {}
     dataReady = true;
   }
+  // ---- スタッフ画面のカメラ（検索欄はカメラの下） ----
+  let inlineScanner = null;
+  let inlineTarget = null;
+  let inlineBusy = false;
+  function inlineCameraHtml() {
+    return `<div id="inline-scanner-box" style="width:100%;min-height:260px;border:2px solid var(--border);border-radius:6px;background:var(--gray);margin-bottom:8px;"></div>
+      <p id="inline-scanner-status" style="margin-bottom:12px;color:var(--red);font-weight:bold;"></p>`;
+  }
+  async function stopInlineScanner() {
+    inlineTarget = null;
+    if (inlineScanner && inlineScanner.isScanning) {
+      try { await inlineScanner.stop(); } catch (e) {}
+    }
+    inlineScanner = null;
+  }
+  async function startInlineScanner(target) {
+    inlineTarget = target;
+    inlineBusy = false;
+    const statusEl = $("inline-scanner-status");
+    if (!window.Html5Qrcode) {
+      if (statusEl) statusEl.textContent = "カメラ読み取りを読み込めませんでした。下の検索欄から選んでください。";
+      return;
+    }
+    try {
+      await stopInlineScanner();
+      inlineTarget = target;
+      inlineScanner = new Html5Qrcode("inline-scanner-box");
+      await inlineScanner.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 280, height: 200 } },
+        (decoded) => {
+          if (inlineBusy) return;
+          inlineBusy = true;
+          handleInlineScan(decoded);
+          setTimeout(() => { inlineBusy = false; }, 1500);
+        },
+        () => {}
+      );
+    } catch (e) {
+      if (statusEl) statusEl.textContent = "カメラを起動できません。カメラの許可を確認するか、下の検索欄から選んでください。";
+    }
+  }
+  function handleInlineScan(code) {
+    if (inlineTarget === "staff-member") {
+      const member = findMemberByCode(code);
+      if (!member) { toast("利用者が見つかりませんでした。カードを確認してください。"); return; }
+      setStaffMember(member.id);
+    } else if (inlineTarget === "staff-item") {
+      addStaffItemByCode(code);
+    }
+  }
+  function updateStaffFlowList() {
+    const box = $("staff-flow-list");
+    if (box && staffFlow) box.innerHTML = flowItemListHtml(staffFlow, "removeStaffItem");
+    const btn = $("staff-confirm-btn");
+    if (btn && staffFlow) {
+      btn.textContent = (staffFlow.type === "borrow" ? "貸し出す" : "返却する") + "（" + staffFlow.itemIds.length + "点）";
+    }
+  }
+
+  // ---- セルフ端末の呼び出し画面・パスワード画面（らぴレジと同じ配置） ----
+  let selfCallOverlayMode = null; // "calling" | "pass"
+  function renderSelfCallOverlay() {
+    const overlay = $("self-call-overlay");
+    if (!overlay) return;
+    const selfVisible = !$("self-app").classList.contains("hidden");
+    if (!selfVisible || !selfCallOverlayMode) { overlay.classList.add("hidden"); return; }
+    overlay.classList.remove("hidden");
+    if (selfCallOverlayMode === "calling") {
+      overlay.innerHTML = `
+        <div id="staff-call-title">スタッフを呼び出しています</div>
+        <p style="margin-bottom:20px;">少しお待ちください</p>
+        <button type="button" style="padding:14px 32px;" onclick="openStaffPassBox()">スタッフの方はこちら</button>`;
+      overlay.onclick = (e) => { if (e.target === overlay) openStaffPassBox(); };
+    } else {
+      overlay.onclick = null;
+      overlay.innerHTML = `
+        <div id="staff-pass-box">
+          <h3 style="margin-bottom:12px;">スタッフ操作</h3>
+          ${settings.selfPasscode ? `<div class="form-group"><label>パスワード</label>
+            <input type="password" id="staff-pass-input" inputmode="numeric" placeholder="••••"></div>` : ""}
+          <div style="display:grid;gap:8px;">
+            <button type="button" class="primary" style="padding:14px;" onclick="submitStaffPass()">スタッフ画面へ進む</button>
+            <button type="button" style="padding:14px;" onclick="callScanBarcode()">バーコード読み取り</button>
+            <button type="button" style="padding:14px;" onclick="cancelStaffCallFromSelf()">セルフに戻る</button>
+          </div>
+        </div>`;
+    }
+  }
+  function openStaffPassBox() {
+    selfCallOverlayMode = "pass";
+    renderSelfCallOverlay();
+  }
+  async function submitStaffPass() {
+    if (settings.selfPasscode) {
+      const input = $("staff-pass-input") ? $("staff-pass-input").value : "";
+      if (input !== settings.selfPasscode) { toast("パスワードが違います。"); return; }
+    }
+    selfCallOverlayMode = null;
+    if (staffCall.active) await clearStaffCall();
+    backToSelfHome();
+    $("self-app").classList.add("hidden");
+    $("staff-app").classList.remove("hidden");
+    renderAll();
+  }
+  async function cancelStaffCallFromSelf() {
+    selfCallOverlayMode = null;
+    if (staffCall.active) await clearStaffCall();
+    backToSelfHome();
+    renderSelfCallOverlay();
+  }
+  function callScanBarcode() {
+    selfCallOverlayMode = null;
+    renderSelfCallOverlay();
+    openScanner("call-scan");
+  }
+
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("storage", (e) => {
       if (!DEMO_MODE || !dataReady || e.key !== DEMO_KEY) return;
@@ -1671,6 +1795,7 @@ tr.prod-drag-over {
     if (!$("admin-modal").classList.contains("hidden")) renderAdminTables();
   }
   function backToStaffHome() {
+    stopInlineScanner();
     staffFlow = null;
     $("staff-flow-content").innerHTML = "";
     $("staff-flow").classList.add("hidden");
@@ -1684,7 +1809,7 @@ tr.prod-drag-over {
     $("staff-flow").classList.remove("hidden");
     if (type === "borrow") renderStaffBorrowMember();
     else if (type === "return") renderStaffReturn();
-    else renderStaffRegister();
+    else { stopInlineScanner(); renderStaffRegister(); }
   }
   function staffBackButton() {
     return `<button type="button" style="margin-bottom:16px;" onclick="backToStaffHome()">最初に戻る</button>`;
@@ -1746,13 +1871,14 @@ tr.prod-drag-over {
   // ---- スタッフ：貸し出し ----
   function renderStaffBorrowMember() {
     $("staff-flow-content").innerHTML = staffBackButton() + `
-      <h2>貸し出し：利用者を選んでください</h2>
+      <h2>貸し出し：利用者カードを読み取ってください</h2>
+      ${inlineCameraHtml()}
       <div class="scan-row">
         <input type="text" id="staff-member-search" placeholder="氏名・会員番号・電話番号で検索">
         <button type="button" onclick="searchStaffMember()">検索</button>
-        <button type="button" onclick="openScanner('staff-member')">カード読取</button>
       </div>
       <div id="staff-member-results"></div>`;
+    startInlineScanner("staff-member");
   }
   function searchStaffMember() {
     const q = $("staff-member-search").value.trim();
@@ -1787,27 +1913,30 @@ tr.prod-drag-over {
       <h2>${esc(member.name)} さんへ貸し出し</h2>
       <p style="text-align:center;margin-bottom:12px;">現在 ${active.length}点貸出中（上限 ${settings.loanLimit}点）</p>
       ${overdue.length ? `<p style="text-align:center;color:var(--red);font-weight:bold;margin-bottom:12px;">延滞中のものが${overdue.length}件あります。</p>` : ""}
-      <div class="feature-actions" style="justify-content:center;margin-bottom:16px;">
-        <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('staff-item')">物品のバーコードを読み取る</button>
-      </div>
+      ${inlineCameraHtml()}
       ${itemSearchHtml("staff-item-search", "staff-item-results", "renderStaffItemSearch")}
-      ${flowItemListHtml(staffFlow, "removeStaffItem")}
+      <div id="staff-flow-list">${flowItemListHtml(staffFlow, "removeStaffItem")}</div>
       <div class="action-buttons" style="grid-template-columns:1fr;margin-top:16px;">
-        <button type="button" class="primary" style="font-size:22px;padding:18px;" onclick="confirmStaffLoan()">貸し出す（${staffFlow.itemIds.length}点）</button>
+        <button type="button" class="primary" id="staff-confirm-btn" style="font-size:22px;padding:18px;" onclick="confirmStaffLoan()">貸し出す（${staffFlow.itemIds.length}点）</button>
       </div>`;
+    startInlineScanner("staff-item");
   }
   function renderStaffItemSearch() { renderItemSearchResults("staff-item-search", "staff-item-results", "addStaffItemByCode"); }
   function addStaffItemByCode(code) {
     if (!staffFlow) return;
     refreshDemo();
     if (addFlowItem(staffFlow, code)) {
-      if (staffFlow.type === "borrow") renderStaffBorrowItems(); else renderStaffReturn();
+      const input = $("staff-item-search");
+      if (input) input.value = "";
+      const results = $("staff-item-results");
+      if (results) results.innerHTML = "";
+      updateStaffFlowList();
     }
   }
   function removeStaffItem(id) {
     if (!staffFlow) return;
     staffFlow.itemIds = staffFlow.itemIds.filter((x) => x !== id);
-    if (staffFlow.type === "borrow") renderStaffBorrowItems(); else renderStaffReturn();
+    updateStaffFlowList();
   }
   async function confirmStaffLoan() {
     if (!ensureReady() || !staffFlow) return;
@@ -1829,15 +1958,14 @@ tr.prod-drag-over {
   // ---- スタッフ：返却 ----
   function renderStaffReturn() {
     $("staff-flow-content").innerHTML = staffBackButton() + `
-      <h2>返却：物品を選んでください</h2>
-      <div class="feature-actions" style="justify-content:center;margin-bottom:16px;">
-        <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('staff-item')">物品のバーコードを読み取る</button>
-      </div>
+      <h2>返却：物品のバーコードを読み取ってください</h2>
+      ${inlineCameraHtml()}
       ${itemSearchHtml("staff-item-search", "staff-item-results", "renderStaffItemSearch")}
-      ${flowItemListHtml(staffFlow, "removeStaffItem")}
+      <div id="staff-flow-list">${flowItemListHtml(staffFlow, "removeStaffItem")}</div>
       <div class="action-buttons" style="grid-template-columns:1fr;margin-top:16px;">
-        <button type="button" class="primary" style="font-size:22px;padding:18px;" onclick="confirmStaffReturn()">返却する（${staffFlow.itemIds.length}点）</button>
+        <button type="button" class="primary" id="staff-confirm-btn" style="font-size:22px;padding:18px;" onclick="confirmStaffReturn()">返却する（${staffFlow.itemIds.length}点）</button>
       </div>`;
+    startInlineScanner("staff-item");
   }
   async function confirmStaffReturn() {
     if (!ensureReady() || !staffFlow) return;
@@ -1860,14 +1988,17 @@ tr.prod-drag-over {
       </div>`;
   }
   function renderStaffDone(title, kind, doneLoans) {
+    stopInlineScanner();
     lastSlip = { kind, loans: doneLoans };
+    const slipOn = settings.slipEnabled !== false;
     $("staff-flow-content").innerHTML = `
       <h2>${esc(title)}</h2>
-      ${slipHtml(kind, doneLoans)}
+      ${slipOn ? slipHtml(kind, doneLoans) : ""}
       <div class="feature-actions" style="justify-content:center;margin-top:16px;">
-        <button type="button" onclick="printLastSlip()">明細を印刷</button>
+        ${slipOn ? `<button type="button" onclick="printLastSlip()">明細を印刷</button>` : ""}
         <button type="button" class="primary" style="font-size:20px;padding:14px 28px;" onclick="backToStaffHome()">最初に戻る</button>
       </div>`;
+    if (slipOn) printLastSlip();
   }
 
   // ---- 明細（貸出・返却） ----
@@ -1909,16 +2040,20 @@ tr.prod-drag-over {
     await setDoc(doc(fb.db, "users", fb.uid, "settings", "staffCall"), staffCall);
   }
   async function triggerStaffCall() {
-    if (staffCall.active) { toast("スタッフを呼び出し中です。少しお待ちください。"); return; }
-    staffCall = { active: true, at: nowIso() };
-    try {
-      await saveStaffCall();
-      toast("スタッフを呼び出しました。少しお待ちください。");
-    } catch (e) {
-      staffCall = { active: false, at: "" };
-      handleWriteError(e);
+    if (!staffCall.active) {
+      staffCall = { active: true, at: nowIso() };
+      try {
+        await saveStaffCall();
+      } catch (e) {
+        staffCall = { active: false, at: "" };
+        handleWriteError(e);
+        renderStaffCall();
+        return;
+      }
     }
+    selfCallOverlayMode = "calling";
     renderStaffCall();
+    renderSelfCallOverlay();
   }
   async function clearStaffCall() {
     staffCall = { active: false, at: "" };
@@ -1953,6 +2088,8 @@ tr.prod-drag-over {
     staffCallWasActive = staffCall.active && staffVisible;
     const btn = $("staff-call-btn");
     if (btn) btn.textContent = staffCall.active ? "スタッフ呼び出し中" : "スタッフ呼び出し";
+    if (!staffCall.active && selfCallOverlayMode === "calling") selfCallOverlayMode = null;
+    renderSelfCallOverlay();
   }
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("storage", (e) => {
@@ -1963,8 +2100,13 @@ tr.prod-drag-over {
   // ==========================================================================
   // 7. メニュー（物品・利用者・貸出履歴・延滞・設定）
   // ==========================================================================
-  function openAdminModal() { openModal("admin-modal"); renderAdminTables(); loadSettingsForm(); }
-  function closeAdminModal() { closeModal("admin-modal"); }
+  function openAdminModal() { stopInlineScanner(); openModal("admin-modal"); renderAdminTables(); loadSettingsForm(); }
+  function closeAdminModal() {
+    closeModal("admin-modal");
+    if (staffFlow && (staffFlow.type === "borrow" || staffFlow.type === "return") && $("inline-scanner-box")) {
+      startInlineScanner(staffFlow.type === "borrow" && !staffFlow.memberId ? "staff-member" : "staff-item");
+    }
+  }
   function switchAdminTab(tab) {
     document.querySelectorAll("#admin-tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     ["items", "members", "loans", "overdue", "settings"].forEach((t) =>
@@ -2393,6 +2535,7 @@ tr.prod-drag-over {
     $("set-loan-limit").value = settings.loanLimit || 5;
     $("set-self-passcode").value = settings.selfPasscode || "";
     $("set-self-register").checked = settings.selfRegisterEnabled !== false;
+    $("set-slip-enabled").checked = settings.slipEnabled !== false;
     $("reg-fields-settings").innerHTML = REG_FIELDS.map(({ key, label }) => {
       const f = (settings.regFields || defaultRegFields())[key] || { show: true, required: false };
       return `<tr><td>${esc(label)}</td>
@@ -2422,6 +2565,7 @@ tr.prod-drag-over {
       loanDays, loanLimit,
       selfPasscode: $("set-self-passcode").value.trim(),
       selfRegisterEnabled: $("set-self-register").checked,
+      slipEnabled: $("set-slip-enabled").checked,
       regFields
     };
     try { await saveSettingsRecord(prev); toast("設定を保存しました。"); renderAll(); } catch (e) {}
@@ -2590,14 +2734,7 @@ tr.prod-drag-over {
     backToSelfHome();
   }
   function exitSelfMode() {
-    if (settings.selfPasscode) {
-      const input = prompt("スタッフ画面に戻るにはパスコードを入力してください。");
-      if (input !== settings.selfPasscode) { toast("パスコードが違います。"); return; }
-    }
-    backToSelfHome();
-    $("self-app").classList.add("hidden");
-    $("staff-app").classList.remove("hidden");
-    renderAll();
+    openStaffPassBox();
   }
   function renderSelfHomeButtons() {
     const box = $("self-big-buttons");
@@ -2625,8 +2762,8 @@ tr.prod-drag-over {
     $("self-home").classList.add("hidden");
     $("self-flow").classList.remove("hidden");
     resetSelfIdleTimer();
-    if (type === "borrow") renderSelfBorrowMember();
-    else if (type === "return") renderSelfReturn();
+    if (type === "borrow") { renderSelfBorrowMember(); openScanner("self-member"); }
+    else if (type === "return") { renderSelfReturn(); openScanner("self-item"); }
     else if (settings.selfRegisterEnabled === false) { toast("利用者登録はスタッフにお声がけください。"); backToSelfHome(); }
     else renderSelfRegister();
   }
@@ -2692,6 +2829,7 @@ tr.prod-drag-over {
     if (!member) { toast("利用者が見つかりませんでした。カードを確認してください。"); return; }
     selfFlow.memberId = member.id;
     renderSelfBorrowItems();
+    openScanner("self-item");
   }
   function renderSelfBorrowItems() {
     if (!selfFlow) return;
@@ -2847,13 +2985,15 @@ tr.prod-drag-over {
   function renderSelfDone(title, kind, doneLoans) {
     clearTimeout(selfIdleTimer);
     lastSlip = { kind, loans: doneLoans };
+    const slipOn = settings.slipEnabled !== false;
     $("self-flow-content").innerHTML = `
       <h2>${esc(title)}</h2>
-      ${slipHtml(kind, doneLoans)}
+      ${slipOn ? slipHtml(kind, doneLoans) : ""}
       <div class="feature-actions" style="justify-content:center;margin-top:16px;">
-        <button type="button" onclick="printLastSlip()">明細を印刷</button>
+        ${slipOn ? `<button type="button" onclick="printLastSlip()">明細を印刷</button>` : ""}
         <button type="button" class="primary" style="font-size:20px;padding:14px 28px;" onclick="backToSelfHome()">最初に戻る</button>
       </div>`;
+    if (slipOn) printLastSlip();
     clearTimeout(selfDoneTimer);
     selfDoneTimer = setTimeout(backToSelfHome, 20000);
   }
@@ -2866,7 +3006,8 @@ tr.prod-drag-over {
     "staff-member": "利用者カード読み取り",
     "item-barcode": "物品バーコード読み取り",
     "self-member": "利用者カード読み取り",
-    "self-item": "物品のバーコード読み取り"
+    "self-item": "物品のバーコード読み取り",
+    "call-scan": "バーコード読み取り"
   };
   async function openScanner(target) {
     if (scannerOpening) return;
@@ -2930,6 +3071,22 @@ tr.prod-drag-over {
       setSelfMember(code);
     } else if (target === "self-item") {
       addSelfItemByCode(code);
+      // 続けて次の物品も読み取れるように、読み取り画面に戻る（閉じれば明細へ）
+      if (selfFlow) openScanner("self-item");
+    } else if (target === "call-scan") {
+      const member = findMemberByCode(code);
+      const item = member ? null : findItemByCode(code);
+      if (!member && !item) {
+        toast("利用者カードでも物品でもありませんでした。");
+        openStaffPassBox();
+        return;
+      }
+      if (staffCall.active) await clearStaffCall();
+      backToSelfHome();
+      $("self-app").classList.add("hidden");
+      $("staff-app").classList.remove("hidden");
+      if (member) { startStaffFlow("borrow"); setStaffMember(member.id); }
+      else { startStaffFlow("return"); addStaffItemByCode(code); }
     }
   }
 
@@ -2939,7 +3096,7 @@ tr.prod-drag-over {
   Object.assign(window, {
     handleLogin: () => runExclusive(handleLogin), handleLogout,
     startStaffFlow, backToStaffHome, searchStaffMember, setStaffMember, renderStaffItemSearch,
-    addStaffItemByCode, removeStaffItem, printLastSlip, triggerStaffCall, clearStaffCall,
+    addStaffItemByCode, removeStaffItem, printLastSlip, triggerStaffCall, clearStaffCall, openStaffPassBox, submitStaffPass: () => runExclusive(submitStaffPass), cancelStaffCallFromSelf: () => runExclusive(cancelStaffCallFromSelf), callScanBarcode,
     confirmStaffLoan: () => runExclusive(confirmStaffLoan), confirmStaffReturn: () => runExclusive(confirmStaffReturn),
     confirmStaffRegister: () => runExclusive(confirmStaffRegister), enterSelfModeFromSettings,
     openAdminModal, closeAdminModal, switchAdminTab,
