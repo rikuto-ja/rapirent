@@ -1117,7 +1117,7 @@ tr.prod-drag-over {
     measurementId: "G-8X08YW7V4V"
   };
   const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
-  const APP_VERSION = "v10";
+  const APP_VERSION = "v11";
 
   // ==========================================================================
   // 2. 状態
@@ -1639,7 +1639,6 @@ tr.prod-drag-over {
     const loanedAt = nowIso();
     try {
       const created = await fb.fns.runTransaction(fb.db, async (t) => {
-        const { query, where } = fb.fns;
         const memberSnap = await t.get(userDoc("members", member.id));
         if (!memberSnap.exists()) throw userError("利用者が削除されています。画面を更新して確認してください。");
         const m = Object.assign({}, memberSnap.data(), { id: memberSnap.id });
@@ -1651,11 +1650,9 @@ tr.prod-drag-over {
           if (!snap.exists()) throw userError("物品が削除されています。画面を更新して確認してください。");
           freshItems.push(Object.assign({}, snap.data(), { id: snap.id }));
         }
-        const memberActiveSnap = await t.get(query(userCol("loans"), where("memberId", "==", m.id), where("status", "==", "active")));
-        const memberActive = memberActiveSnap.docs.map((d) => Object.assign({}, d.data(), { id: d.id }));
+        const memberActive = activeLoansForMember(m.id);
         for (const item of freshItems) {
-          const active = await t.get(query(userCol("loans"), where("itemId", "==", item.id), where("status", "==", "active")));
-          if (!active.empty) throw userError("「" + item.name + "」はすでに貸出中です。");
+          if (activeLoanForItem(item.id)) throw userError("「" + item.name + "」はすでに貸出中です。");
         }
         if (m.expires) {
           const exp = new Date(m.expires);
@@ -1705,12 +1702,14 @@ tr.prod-drag-over {
     const returnedAt = nowIso();
     try {
       const done = await fb.fns.runTransaction(fb.db, async (t) => {
-        const { query, where } = fb.fns;
         const made = [];
         for (const item of list) {
           let loan = null;
-          const active = await t.get(query(userCol("loans"), where("itemId", "==", item.id), where("status", "==", "active")));
-          if (!active.empty) loan = Object.assign({}, active.docs[0].data(), { id: active.docs[0].id });
+          const local = activeLoanForItem(item.id);
+          if (local) {
+            const snap = await t.get(userDoc("loans", local.id));
+            if (snap.exists() && snap.data().status === "active") loan = Object.assign({}, snap.data(), { id: snap.id });
+          }
           if (!loan) throw userError("「" + item.name + "」は貸出中ではありません。すでに返却されている可能性があります。");
           const updated = Object.assign({}, loan, { status: "returned", returnedAt });
           t.set(userDoc("loans", loan.id), updated);
@@ -2142,17 +2141,13 @@ tr.prod-drag-over {
   async function saveItemRecord(record, isNew) {
     if (DEMO_MODE) { await saveRecord("items", record); return; }
     try {
-      const { getDoc, getDocs, setDoc, query, where } = fb.fns;
+      const { getDoc, setDoc } = fb.fns;
       const existingSnap = await getDoc(userDoc("items", record.id));
       if (!isNew && !existingSnap.exists()) throw userError("この物品は削除されています。画面を更新して確認してください。");
       const existing = existingSnap.exists() ? existingSnap.data() : null;
       if (existing && activeLoanForItem(record.id)) {
         if ((existing.barcode || "") !== (record.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
         if ((existing.manualStatus || "") !== (record.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
-      }
-      if (record.barcode) {
-        const dup = await getDocs(query(userCol("items"), where("barcode", "==", record.barcode)));
-        if (dup.docs.some((d) => d.id !== record.id)) throw userError("そのバーコードは別の物品に使われています。");
       }
       await setDoc(userDoc("items", record.id), record);
       const i = items.findIndex((r) => r.id === record.id);
@@ -2171,17 +2166,9 @@ tr.prod-drag-over {
     record.phoneNormalized = normalizePhone(record.phone);
     if (DEMO_MODE) { await saveRecord("members", record); return; }
     try {
-      const { getDoc, getDocs, setDoc, query, where } = fb.fns;
+      const { getDoc, setDoc } = fb.fns;
       const existingSnap = await getDoc(userDoc("members", record.id));
       if (!isNew && !existingSnap.exists()) throw userError("この利用者は削除されています。画面を更新して確認してください。");
-      if (record.code) {
-        const dup = await getDocs(query(userCol("members"), where("code", "==", record.code)));
-        if (dup.docs.some((d) => d.id !== record.id)) throw userError("その会員番号は別の利用者に使われています。");
-      }
-      if (record.phoneNormalized) {
-        const dup = await getDocs(query(userCol("members"), where("phoneNormalized", "==", record.phoneNormalized)));
-        if (dup.docs.some((d) => d.id !== record.id)) throw userError("その電話番号はすでに登録されています。");
-      }
       await setDoc(userDoc("members", record.id), record);
       const i = members.findIndex((r) => r.id === record.id);
       if (i >= 0) members[i] = record; else members.push(record);
