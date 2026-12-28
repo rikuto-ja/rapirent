@@ -969,7 +969,7 @@ tr.prod-drag-over {
         <div class="form-group"><label>施設名</label><input type="text" id="set-facility-name"></div>
         <div class="form-group"><label>標準貸出期間（日）</label><input type="number" id="set-loan-days" min="1"></div>
         <div class="form-group"><label>1人あたり貸出上限（点）</label><input type="number" id="set-loan-limit" min="1"></div>
-        <div class="form-group"><label>セルフ端末から戻る時のパスコード（空欄なら不要）</label><input type="text" id="set-self-passcode" inputmode="numeric"></div>
+        <div class="form-group"><label>セルフ端末用パスワード（セルフ端末への切替に必要）</label><input type="text" id="set-self-passcode" inputmode="numeric"></div>
       </div>
       <label style="display:flex;align-items:center;gap:8px;font-weight:bold;margin:10px 0;">
         <input type="checkbox" id="set-slip-enabled" style="width:auto;"> 貸出・返却の明細を発行する
@@ -1118,7 +1118,7 @@ tr.prod-drag-over {
     measurementId: "G-8X08YW7V4V"
   };
   const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
-  const APP_VERSION = "v6";
+  const APP_VERSION = "v7";
 
   // ==========================================================================
   // 2. 状態
@@ -1354,9 +1354,8 @@ tr.prod-drag-over {
     if (selfCallOverlayMode === "calling") {
       overlay.innerHTML = `
         <div id="staff-call-title">スタッフを呼び出しています</div>
-        <p style="margin-bottom:20px;">少しお待ちください</p>
-        <button type="button" style="padding:14px 32px;" onclick="openStaffPassBox()">スタッフの方はこちら</button>`;
-      overlay.onclick = (e) => { if (e.target === overlay) openStaffPassBox(); };
+        <p>少しお待ちください</p>`;
+      overlay.onclick = () => openStaffPassBox();
     } else {
       overlay.onclick = null;
       overlay.innerHTML = `
@@ -1365,8 +1364,8 @@ tr.prod-drag-over {
           ${settings.selfPasscode ? `<div class="form-group"><label>パスワード</label>
             <input type="password" id="staff-pass-input" inputmode="numeric" placeholder="••••"></div>` : ""}
           <div style="display:grid;gap:8px;">
-            <button type="button" class="primary" style="padding:14px;" onclick="submitStaffPass()">スタッフ画面へ進む</button>
-            <button type="button" style="padding:14px;" onclick="callScanBarcode()">バーコード読み取り</button>
+            <button type="button" class="primary" style="padding:14px;" onclick="submitStaffPass('staff')">スタッフ画面へ進む</button>
+            <button type="button" style="padding:14px;" onclick="submitStaffPass('menu')">メニューを開く</button>
             <button type="button" style="padding:14px;" onclick="cancelStaffCallFromSelf()">セルフに戻る</button>
           </div>
         </div>`;
@@ -1376,7 +1375,7 @@ tr.prod-drag-over {
     selfCallOverlayMode = "pass";
     renderSelfCallOverlay();
   }
-  async function submitStaffPass() {
+  async function submitStaffPass(action) {
     if (settings.selfPasscode) {
       const input = $("staff-pass-input") ? $("staff-pass-input").value : "";
       if (input !== settings.selfPasscode) { toast("パスワードが違います。"); return; }
@@ -1387,17 +1386,13 @@ tr.prod-drag-over {
     $("self-app").classList.add("hidden");
     $("staff-app").classList.remove("hidden");
     renderAll();
+    if (action === "menu") openAdminModal();
   }
   async function cancelStaffCallFromSelf() {
     selfCallOverlayMode = null;
     if (staffCall.active) await clearStaffCall();
     backToSelfHome();
     renderSelfCallOverlay();
-  }
-  function callScanBarcode() {
-    selfCallOverlayMode = null;
-    renderSelfCallOverlay();
-    openScanner("call-scan");
   }
 
   if (typeof window !== "undefined" && window.addEventListener) {
@@ -2544,6 +2539,10 @@ tr.prod-drag-over {
     }).join("");
   }
   function enterSelfModeFromSettings() {
+    if (!settings.selfPasscode) {
+      toast("セルフ端末用パスワードが設定されていません。パスワードを入力して設定を保存してください。");
+      return;
+    }
     closeAdminModal();
     enterSelfMode();
   }
@@ -2729,6 +2728,10 @@ tr.prod-drag-over {
     selfIdleTimer = setTimeout(backToSelfHome, 120000);
   }
   function enterSelfMode() {
+    if (!settings.selfPasscode) {
+      toast("セルフ端末用パスワードが設定されていません。設定でパスワードを入力して保存してください。");
+      return;
+    }
     $("staff-app").classList.add("hidden");
     $("self-app").classList.remove("hidden");
     backToSelfHome();
@@ -3006,8 +3009,7 @@ tr.prod-drag-over {
     "staff-member": "利用者カード読み取り",
     "item-barcode": "物品バーコード読み取り",
     "self-member": "利用者カード読み取り",
-    "self-item": "物品のバーコード読み取り",
-    "call-scan": "バーコード読み取り"
+    "self-item": "物品のバーコード読み取り"
   };
   async function openScanner(target) {
     if (scannerOpening) return;
@@ -3073,20 +3075,6 @@ tr.prod-drag-over {
       addSelfItemByCode(code);
       // 続けて次の物品も読み取れるように、読み取り画面に戻る（閉じれば明細へ）
       if (selfFlow) openScanner("self-item");
-    } else if (target === "call-scan") {
-      const member = findMemberByCode(code);
-      const item = member ? null : findItemByCode(code);
-      if (!member && !item) {
-        toast("利用者カードでも物品でもありませんでした。");
-        openStaffPassBox();
-        return;
-      }
-      if (staffCall.active) await clearStaffCall();
-      backToSelfHome();
-      $("self-app").classList.add("hidden");
-      $("staff-app").classList.remove("hidden");
-      if (member) { startStaffFlow("borrow"); setStaffMember(member.id); }
-      else { startStaffFlow("return"); addStaffItemByCode(code); }
     }
   }
 
@@ -3096,7 +3084,7 @@ tr.prod-drag-over {
   Object.assign(window, {
     handleLogin: () => runExclusive(handleLogin), handleLogout,
     startStaffFlow, backToStaffHome, searchStaffMember, setStaffMember, renderStaffItemSearch,
-    addStaffItemByCode, removeStaffItem, printLastSlip, triggerStaffCall, clearStaffCall, openStaffPassBox, submitStaffPass: () => runExclusive(submitStaffPass), cancelStaffCallFromSelf: () => runExclusive(cancelStaffCallFromSelf), callScanBarcode,
+    addStaffItemByCode, removeStaffItem, printLastSlip, triggerStaffCall, clearStaffCall, openStaffPassBox, submitStaffPass: (action) => runExclusive(submitStaffPass, action), cancelStaffCallFromSelf: () => runExclusive(cancelStaffCallFromSelf),
     confirmStaffLoan: () => runExclusive(confirmStaffLoan), confirmStaffReturn: () => runExclusive(confirmStaffReturn),
     confirmStaffRegister: () => runExclusive(confirmStaffRegister), enterSelfModeFromSettings,
     openAdminModal, closeAdminModal, switchAdminTab,
