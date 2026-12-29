@@ -1117,7 +1117,7 @@ tr.prod-drag-over {
     measurementId: "G-8X08YW7V4V"
   };
   const DEMO_MODE = !FIREBASE_CONFIG.apiKey;
-  const APP_VERSION = "v11";
+  const APP_VERSION = "v13";
 
   // ==========================================================================
   // 2. 状態
@@ -1157,8 +1157,11 @@ tr.prod-drag-over {
     let operationBusy = false; // 確定・保存ボタンの連打防止
   let selfIdleTimer = null;
   let firebaseInitPromise = null;
-  let scannerOpening = false;
   let demoLoadWarning = "";
+  let editingItemOriginal = null;    // 編集を開いた時点の物品（他端末の変更と競合したとき未変更項目を上書きしない）
+  let editingMemberOriginal = null;  // 編集を開いた時点の利用者
+  let settingsFormOriginal = null;   // 設定フォームを開いた時点の設定
+  let lastSelfItemScanCode = null;   // セルフ連続読み取りで同じバーコードを読み直し続けないため
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1170,6 +1173,26 @@ tr.prod-drag-over {
     if (dataReady) return true;
     toast("データを読み込み中です。少し待ってからもう一度お試しください。");
     return false;
+  }
+  // 編集フォームで変えていない項目は、他端末が変えた値を優先する（全体上書きで消さない）
+  function mergeUnchangedFields(record, original, existing, fields) {
+    if (!original || !existing) return record;
+    const out = Object.assign({}, record);
+    fields.forEach((f) => {
+      if (String(record[f] ?? "") === String(original[f] ?? "") && String(existing[f] ?? "") !== String(original[f] ?? "")) {
+        out[f] = existing[f];
+      }
+    });
+    return out;
+  }
+  // バーコード・電話番号の重複防止用予約ドキュメント（既存のsettingsコレクション内。
+  // クエリは使わず、トランザクションでこの1件だけ読み書きする）
+  function reservationRef(kind, value) {
+    try {
+      const encoded = encodeURIComponent(String(value));
+      if (!encoded || encoded.length > 200) return null;
+      return userDoc("settings", kind + "-" + encoded);
+    } catch (e) { return null; }
   }
   async function runExclusive(fn, ...args) {
     if (operationBusy) { toast("処理中です。少しお待ちください。"); return; }
@@ -1283,51 +1306,77 @@ tr.prod-drag-over {
   // ---- スタッフ画面のカメラ（検索欄はカメラの下） ----
   let inlineScanner = null;
   let inlineTarget = null;
-  let inlineBusy = false;
   function inlineCameraHtml() {
     return `<div id="inline-scanner-box" style="width:100%;min-height:260px;border:2px solid var(--border);border-radius:6px;background:var(--gray);margin-bottom:8px;"></div>
       <p id="inline-scanner-status" style="margin-bottom:12px;color:var(--red);font-weight:bold;"></p>`;
   }
-  async function stopInlineScanner() {
+  let inlineGen = 0;
+  let inlineChain = Promise.resolve();
+  let inlineLastScanAt = 0;
+  function stopInlineScanner() {
     inlineTarget = null;
-    if (inlineScanner && inlineScanner.isScanning) {
-      try { await inlineScanner.stop(); } catch (e) {}
-    }
-    inlineScanner = null;
+    inlineGen++;
+    inlineChain = inlineChain.then(async () => {
+      if (inlineScanner && inlineScanner.isScanning) {
+        try { await inlineScanner.stop(); } catch (e) {}
+      }
+      inlineScanner = null;
+    });
+    return inlineChain;
   }
-  async function startInlineScanner(target) {
+  function startInlineScanner(target) {
     inlineTarget = target;
-    inlineBusy = false;
-    const statusEl = $("inline-scanner-status");
-    if (!window.Html5Qrcode) {
-      if (statusEl) statusEl.textContent = "カメラ読み取りを読み込めませんでした。下の検索欄から選んでください。";
-      return;
-    }
-    try {
-      await stopInlineScanner();
-      inlineTarget = target;
-      inlineScanner = new Html5Qrcode("inline-scanner-box");
-      await inlineScanner.start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 280, height: 200 } },
-        (decoded) => {
-          if (inlineBusy) return;
-          inlineBusy = true;
-          handleInlineScan(decoded);
-          setTimeout(() => { inlineBusy = false; }, 1500);
-        },
-        () => {}
-      );
-    } catch (e) {
-      if (statusEl) statusEl.textContent = "カメラを起動できません。カメラの許可を確認するか、下の検索欄から選んでください。";
-    }
+    const gen = ++inlineGen;
+    // 起動・停止を直列化する。画面遷移が速いと、前のカメラが止まる前に次が起動して
+    // カメラが残ったり起動に失敗したりするのを防ぐ
+    inlineChain = inlineChain.then(async () => {
+      if (gen !== inlineGen) return;
+      if (inlineScanner && inlineScanner.isScanning) {
+        try { await inlineScanner.stop(); } catch (e) {}
+      }
+      inlineScanner = null;
+      if (gen !== inlineGen) return;
+      if (!window.Html5Qrcode) {
+        const el = $("inline-scanner-status");
+        if (el) el.textContent = "カメラ読み取りを読み込めませんでした。下の検索欄から選んでください。";
+        return;
+      }
+      if (!$("inline-scanner-box")) return;
+      try {
+        inlineScanner = new Html5Qrcode("inline-scanner-box");
+        await inlineScanner.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 280, height: 200 } },
+          (decoded) => {
+            if (gen !== inlineGen || inlineTarget !== target) return;
+            const now = Date.now();
+            if (now - inlineLastScanAt < 1500) return;
+            inlineLastScanAt = now;
+            handleInlineScan(decoded);
+          },
+          () => {}
+        );
+        if (gen !== inlineGen) {
+          try { await inlineScanner.stop(); } catch (e) {}
+          inlineScanner = null;
+        }
+      } catch (e) {
+        inlineScanner = null;
+        if (gen === inlineGen) {
+          const el = $("inline-scanner-status");
+          if (el) el.textContent = "カメラを起動できません。カメラの許可を確認するか、下の検索欄から選んでください。";
+        }
+      }
+    });
+    return inlineChain;
   }
   function handleInlineScan(code) {
-    if (inlineTarget === "staff-member") {
+    if (!staffFlow) return;
+    if (inlineTarget === "staff-member" && staffFlow.type === "borrow") {
       const member = findMemberByCode(code);
       if (!member) { toast("利用者が見つかりませんでした。カードを確認してください。"); return; }
       setStaffMember(member.id);
-    } else if (inlineTarget === "staff-item") {
+    } else if (inlineTarget === "staff-item" && (staffFlow.type === "borrow" || staffFlow.type === "return")) {
       addStaffItemByCode(code);
     }
   }
@@ -1346,7 +1395,12 @@ tr.prod-drag-over {
     const overlay = $("self-call-overlay");
     if (!overlay) return;
     const selfVisible = !$("self-app").classList.contains("hidden");
-    if (!selfVisible || !selfCallOverlayMode) { overlay.classList.add("hidden"); return; }
+    if (!selfVisible || !selfCallOverlayMode) {
+      overlay.classList.add("hidden");
+      overlay.innerHTML = ""; // 入力したパスワードを隠れた画面に残さない
+      overlay.onclick = null;
+      return;
+    }
     overlay.classList.remove("hidden");
     if (selfCallOverlayMode === "calling") {
       overlay.innerHTML = `
@@ -1359,7 +1413,7 @@ tr.prod-drag-over {
         <div id="staff-pass-box">
           <h3 style="margin-bottom:12px;">スタッフ操作</h3>
           ${settings.selfPasscode ? `<div class="form-group"><label>パスワード</label>
-            <input type="password" id="staff-pass-input" inputmode="numeric" placeholder="••••"></div>` : ""}
+            <input type="password" id="staff-pass-input" inputmode="numeric" placeholder="••••" autocomplete="off"></div>` : ""}
           <div style="display:grid;gap:8px;">
             <button type="button" class="primary" style="padding:14px;" onclick="submitStaffPass('staff')">スタッフ画面へ進む</button>
             <button type="button" style="padding:14px;" onclick="submitStaffPass('menu')">メニューを開く</button>
@@ -1386,8 +1440,11 @@ tr.prod-drag-over {
     if (action === "menu") openAdminModal();
   }
   async function cancelStaffCallFromSelf() {
+    if (staffCall.active && !(await clearStaffCall())) {
+      renderSelfCallOverlay(); // 呼び出しが残っている間はパスワード画面のまま
+      return;
+    }
     selfCallOverlayMode = null;
-    if (staffCall.active) await clearStaffCall();
     backToSelfHome();
     renderSelfCallOverlay();
   }
@@ -1396,8 +1453,10 @@ tr.prod-drag-over {
     window.addEventListener("storage", (e) => {
       if (!DEMO_MODE || !dataReady || e.key !== DEMO_KEY) return;
       refreshDemo();
-      if (staffFlow) staffFlow.itemIds = staffFlow.itemIds.filter((id) => itemById(id));
-      if (staffMemberId && !memberById(staffMemberId)) staffMemberId = null;
+      if (staffFlow) {
+        staffFlow.itemIds = staffFlow.itemIds.filter((id) => itemById(id));
+        if (staffFlow.memberId && !memberById(staffFlow.memberId)) staffFlow.memberId = null;
+      }
       if (selfFlow && selfFlow.memberId && !memberById(selfFlow.memberId)) { backToSelfHome(); }
       renderAll();
     });
@@ -1433,12 +1492,35 @@ tr.prod-drag-over {
       handleWriteError(e); throw e;
     }
   }
-  async function saveSettingsRecord(prevSettings) {
+  function mergeSettings(form, original, current) {
+    if (!original || !current) return form;
+    const out = Object.assign({}, form);
+    ["facilityName", "loanDays", "loanLimit", "selfPasscode", "selfRegisterEnabled", "slipEnabled"].forEach((f) => {
+      if (String(form[f] ?? "") === String(original[f] ?? "") && String(current[f] ?? "") !== String(original[f] ?? "")) {
+        out[f] = current[f];
+      }
+    });
+    out.regFields = {};
+    REG_FIELDS.forEach(({ key }) => {
+      const f = form.regFields[key], o = original.regFields[key], c = current.regFields[key];
+      out.regFields[key] = (JSON.stringify(f) === JSON.stringify(o) && JSON.stringify(c) !== JSON.stringify(o)) ? c : f;
+    });
+    return out;
+  }
+  async function saveSettingsRecord(prevSettings, formSettings, originalSettings) {
     const current = settings;
     try {
-      if (DEMO_MODE) { persistDemo(); return; }
-      const { doc, setDoc } = fb.fns;
-      await setDoc(doc(fb.db, "users", fb.uid, "settings", "main"), settings);
+      if (DEMO_MODE) { persistDemo(); return settings; }
+      const saved = await fb.fns.runTransaction(fb.db, async (t) => {
+        const snap = await t.get(userDoc("settings", "main"));
+        const server = snap.exists() ? sanitizeSettings(snap.data()) : current;
+        // フォームで変えていない項目は他端末の最新値を残す（開きっぱなしの画面で上書きしない）
+        const finalSettings = mergeSettings(formSettings || current, originalSettings, server);
+        t.set(userDoc("settings", "main"), finalSettings);
+        return finalSettings;
+      });
+      settings = saved;
+      return saved;
     } catch (e) {
       if (prevSettings && settings === current) settings = prevSettings;
       handleWriteError(e); throw e;
@@ -1469,6 +1551,38 @@ tr.prod-drag-over {
   // ==========================================================================
   // 4. ログイン
   // ==========================================================================
+  function clearSessionDataAndUi(showLogin) {
+    stopInlineScanner();
+    closeScanner();
+    clearTimeout(selfDoneTimer);
+    clearTimeout(selfIdleTimer);
+    staffFlow = null; selfFlow = null; lastSlip = null;
+    selfCallOverlayMode = null;
+    staffCall = { active: false, at: "" };
+    staffCallWasActive = false;
+    items = []; members = []; loans = [];
+    settings = sanitizeSettings(null);
+    editingItemOriginal = null; editingMemberOriginal = null; settingsFormOriginal = null;
+    $("staff-flow-content").innerHTML = "";
+    $("self-flow-content").innerHTML = "";
+    $("item-table-body").innerHTML = "";
+    $("member-table-body").innerHTML = "";
+    $("loan-table-body").innerHTML = "";
+    $("overdue-table-body").innerHTML = "";
+    ["admin-modal", "item-edit-modal", "member-edit-modal", "detail-modal", "scanner-modal"].forEach((id) => closeModal(id));
+    document.querySelectorAll("input").forEach((el) => {
+      if (el.id === "login-email") return;
+      if (el.type === "checkbox") el.checked = false; else el.value = "";
+    });
+    if (showLogin) {
+      $("staff-app").classList.add("hidden");
+      $("self-app").classList.add("hidden");
+      $("login-screen").classList.remove("hidden");
+      $("login-password").value = "";
+    }
+    renderSelfCallOverlay();
+    renderStaffCall();
+  }
   function initFirebase() {
     if (firebaseInitPromise) return firebaseInitPromise;
     firebaseInitPromise = (async () => {
@@ -1479,13 +1593,20 @@ tr.prod-drag-over {
       fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), uid: null, fns: Object.assign({}, authMod, fsMod) };
       fb.fns.onAuthStateChanged(fb.auth, (user) => {
         if (user) {
-          if (fb.uid !== user.uid) { loadedKinds = new Set(); dataReady = false; }
-          fb.uid = user.uid;
+          if (fb.uid !== user.uid) {
+            const hadPreviousUser = !!fb.uid;
+            loadedKinds = new Set(); dataReady = false;
+            // 別アカウントに切り替わったとき、前の人のデータを画面に残さない
+            if (hadPreviousUser) clearSessionDataAndUi(false);
+            fb.uid = user.uid;
+          }
           subscribeFirestore();
           showStaffApp();
         } else if (fb.uid) {
-          fb.uid = null; dataReady = false;
+          fb.uid = null; dataReady = false; loadedKinds = new Set();
           unsubscribers.forEach((u) => u()); unsubscribers = [];
+          // ログインが切れたら利用者情報を画面に残さずログイン画面へ戻す
+          clearSessionDataAndUi(true);
           $("auth-expired-banner").classList.remove("hidden");
         }
       });
@@ -1609,9 +1730,16 @@ tr.prod-drag-over {
   }
   // 貸出。複数端末で同時に貸しても二重貸出・上限超過にならないよう、
   // Firestoreではトランザクション内で最新状態を読み直して判定する。
+  // クエリは使わない代わりに、物品ドキュメントの activeLoanId と
+  // 利用者ドキュメントの activeLoanSummary（貸出中の要約）を同じ
+  // トランザクションで読み書きする。これらが競合検知の対象になるため、
+  // 同じ物品・同じ利用者への同時貸出は片方がやり直しになって再判定される。
+  // v11以前の貸出中記録には印がないので、同期済みローカル記録でも判定し、
+  // 次の貸出時に要約へ取り込む。
   async function doLoan(member, itemList, via, opts) {
     opts = opts || {};
     const list = dedupeItems(itemList);
+    if (!list.length) throw userError("物品が選択されていません。");
     if (DEMO_MODE) {
       refreshDemo();
       const m = member && memberById(member.id);
@@ -1629,8 +1757,18 @@ tr.prod-drag-over {
         returnedAt: "", status: "active", via: via || "staff", createdAt: nowIso()
       }));
       loans.push(...created);
+      created.forEach((loan) => {
+        const it = itemById(loan.itemId);
+        if (it) it.activeLoanId = loan.id;
+      });
+      m.activeLoanSummary = activeLoansForMember(m.id).map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }));
       try { persistDemo(); } catch (e) {
         loans = loans.filter((l) => !created.includes(l));
+        created.forEach((loan) => {
+          const it = itemById(loan.itemId);
+          if (it && it.activeLoanId === loan.id) it.activeLoanId = "";
+        });
+        m.activeLoanSummary = activeLoansForMember(m.id).map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }));
         handleWriteError(e); throw e;
       }
       return created;
@@ -1650,9 +1788,26 @@ tr.prod-drag-over {
           if (!snap.exists()) throw userError("物品が削除されています。画面を更新して確認してください。");
           freshItems.push(Object.assign({}, snap.data(), { id: snap.id }));
         }
-        const memberActive = activeLoansForMember(m.id);
+        // 印が指す貸出記録を読み、返却済みの古い印で誤判定しない
+        const summary = Array.isArray(m.activeLoanSummary)
+          ? m.activeLoanSummary.filter((e) => e && e.loanId) : [];
+        const markerLoanIds = new Set();
+        freshItems.forEach((i) => { if (i.activeLoanId) markerLoanIds.add(String(i.activeLoanId)); });
+        summary.forEach((e) => markerLoanIds.add(String(e.loanId)));
+        const markerLoans = new Map();
+        for (const loanId of markerLoanIds) {
+          const snap = await t.get(userDoc("loans", loanId));
+          if (snap.exists()) markerLoans.set(loanId, Object.assign({}, snap.data(), { id: snap.id }));
+        }
         for (const item of freshItems) {
-          if (activeLoanForItem(item.id)) throw userError("「" + item.name + "」はすでに貸出中です。");
+          const marked = item.activeLoanId ? markerLoans.get(String(item.activeLoanId)) : null;
+          if (marked && marked.status === "active" && marked.itemId === item.id) {
+            throw userError("「" + item.name + "」はすでに貸出中です。");
+          }
+          const local = activeLoanForItem(item.id);
+          if (local && !(markerLoans.has(local.id) && markerLoans.get(local.id).status !== "active")) {
+            throw userError("「" + item.name + "」はすでに貸出中です。");
+          }
         }
         if (m.expires) {
           const exp = new Date(m.expires);
@@ -1661,10 +1816,23 @@ tr.prod-drag-over {
         }
         const notLendable = freshItems.filter((i) => i.manualStatus);
         if (notLendable.length) throw userError("貸出できない物品が含まれています：" + notLendable.map((i) => i.name + "（" + (MANUAL_STATUS_LABEL[i.manualStatus] || i.manualStatus) + "）").join("、"));
-        if (memberActive.length + freshItems.length > freshSettings.loanLimit) {
-          throw userError("貸出上限（" + freshSettings.loanLimit + "点）を超えます。現在" + memberActive.length + "点貸出中です。");
+        // 利用者の貸出中：要約（実記録で確認済み）＋印のない旧記録（ローカル）
+        const activeEntries = new Map();
+        summary.forEach((e) => {
+          const loan = markerLoans.get(String(e.loanId));
+          if (loan && loan.status === "active" && loan.memberId === m.id) {
+            activeEntries.set(loan.id, { loanId: loan.id, itemId: loan.itemId, dueAt: loan.dueAt });
+          }
+        });
+        activeLoansForMember(m.id).forEach((l) => {
+          if (activeEntries.has(l.id)) return;
+          if (markerLoans.has(l.id) && markerLoans.get(l.id).status !== "active") return;
+          activeEntries.set(l.id, { loanId: l.id, itemId: l.itemId, dueAt: l.dueAt });
+        });
+        if (activeEntries.size + freshItems.length > freshSettings.loanLimit) {
+          throw userError("貸出上限（" + freshSettings.loanLimit + "点）を超えます。現在" + activeEntries.size + "点貸出中です。");
         }
-        if (!opts.allowOverdue && memberActive.some(isOverdue)) {
+        if (!opts.allowOverdue && [...activeEntries.values()].some((e) => isOverdue({ status: "active", dueAt: e.dueAt }))) {
           throw userError(via === "self" ? "返却期限を過ぎているものがあるため、新しく借りられません。スタッフにお声がけください。" : "延滞中の物品があります。もう一度確認してください。");
         }
         const made = freshItems.map((item, i) => ({
@@ -1673,7 +1841,14 @@ tr.prod-drag-over {
           loanedAt, dueAt: addDays(loanedAt, Number(item.loanDays) > 0 ? Number(item.loanDays) : freshSettings.loanDays),
           returnedAt: "", status: "active", via: via || "staff", createdAt: loanedAt
         }));
-        made.forEach((loan) => { t.set(userDoc("loans", loan.id), loan); });
+        made.forEach((loan, i) => {
+          t.set(userDoc("loans", loan.id), loan);
+          t.set(userDoc("items", freshItems[i].id), Object.assign({}, freshItems[i], { activeLoanId: loan.id }));
+        });
+        t.set(userDoc("members", m.id), Object.assign({}, m, {
+          activeLoanSummary: [...activeEntries.values(),
+            ...made.map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }))]
+        }));
         return made;
       });
       created.forEach((loan) => { if (!loans.some((l) => l.id === loan.id)) loans.push(loan); });
@@ -1685,6 +1860,7 @@ tr.prod-drag-over {
   }
   async function doReturn(itemList) {
     const list = dedupeItems(itemList);
+    if (!list.length) throw userError("物品が選択されていません。");
     if (DEMO_MODE) {
       refreshDemo();
       const targets = list.map((item) => activeLoanForItem(item.id));
@@ -1693,8 +1869,26 @@ tr.prod-drag-over {
       const prev = targets.map((l) => Object.assign({}, l));
       const done = targets.map((l) => Object.assign({}, l, { status: "returned", returnedAt }));
       done.forEach((d) => { const i = loans.findIndex((l) => l.id === d.id); if (i >= 0) loans[i] = d; });
+      const touchedMembers = new Set();
+      done.forEach((d) => {
+        const it = itemById(d.itemId);
+        if (it && it.activeLoanId === d.id) it.activeLoanId = "";
+        touchedMembers.add(d.memberId);
+      });
+      touchedMembers.forEach((memberId) => {
+        const m = memberById(memberId);
+        if (m) m.activeLoanSummary = activeLoansForMember(memberId).map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }));
+      });
       try { persistDemo(); } catch (e) {
         prev.forEach((pr) => { const i = loans.findIndex((l) => l.id === pr.id); if (i >= 0) loans[i] = pr; });
+        done.forEach((d) => {
+          const it = itemById(d.itemId);
+          if (it && !it.activeLoanId) it.activeLoanId = d.id;
+        });
+        touchedMembers.forEach((memberId) => {
+          const m = memberById(memberId);
+          if (m) m.activeLoanSummary = activeLoansForMember(memberId).map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }));
+        });
         handleWriteError(e); throw e;
       }
       return done;
@@ -1702,19 +1896,49 @@ tr.prod-drag-over {
     const returnedAt = nowIso();
     try {
       const done = await fb.fns.runTransaction(fb.db, async (t) => {
-        const made = [];
+        const targets = [];
         for (const item of list) {
-          let loan = null;
+          const itemSnap = await t.get(userDoc("items", item.id));
+          const itemData = itemSnap.exists() ? Object.assign({}, itemSnap.data(), { id: itemSnap.id }) : null;
+          // 物品の印を優先する（貸し出した直後でローカル未同期でも返却できる）。
+          // 印のない旧記録はローカルの貸出中記録から探す
+          const candidateIds = [];
+          if (itemData && itemData.activeLoanId) candidateIds.push(String(itemData.activeLoanId));
           const local = activeLoanForItem(item.id);
-          if (local) {
-            const snap = await t.get(userDoc("loans", local.id));
-            if (snap.exists() && snap.data().status === "active") loan = Object.assign({}, snap.data(), { id: snap.id });
+          if (local && !candidateIds.includes(local.id)) candidateIds.push(local.id);
+          let loan = null;
+          for (const loanId of candidateIds) {
+            const snap = await t.get(userDoc("loans", loanId));
+            if (snap.exists() && snap.data().status === "active" && snap.data().itemId === item.id) {
+              loan = Object.assign({}, snap.data(), { id: snap.id });
+              break;
+            }
           }
           if (!loan) throw userError("「" + item.name + "」は貸出中ではありません。すでに返却されている可能性があります。");
-          const updated = Object.assign({}, loan, { status: "returned", returnedAt });
-          t.set(userDoc("loans", loan.id), updated);
-          made.push(updated);
+          targets.push({ itemData, loan });
         }
+        const memberIds = [...new Set(targets.map(({ loan }) => loan.memberId).filter(Boolean))];
+        const memberData = new Map();
+        for (const memberId of memberIds) {
+          const snap = await t.get(userDoc("members", memberId));
+          if (snap.exists()) memberData.set(memberId, Object.assign({}, snap.data(), { id: snap.id }));
+        }
+        const made = targets.map(({ loan }) => Object.assign({}, loan, { status: "returned", returnedAt }));
+        made.forEach((updated, i) => {
+          t.set(userDoc("loans", updated.id), updated);
+          const itemData = targets[i].itemData;
+          if (itemData && String(itemData.activeLoanId || "") === updated.id) {
+            t.set(userDoc("items", itemData.id), Object.assign({}, itemData, { activeLoanId: "" }));
+          }
+        });
+        const returnedIds = new Set(made.map((l) => l.id));
+        memberData.forEach((m, memberId) => {
+          if (Array.isArray(m.activeLoanSummary) && m.activeLoanSummary.some((e) => e && returnedIds.has(String(e.loanId)))) {
+            t.set(userDoc("members", memberId), Object.assign({}, m, {
+              activeLoanSummary: m.activeLoanSummary.filter((e) => e && !returnedIds.has(String(e.loanId)))
+            }));
+          }
+        });
         return made;
       });
       done.forEach((d) => { const i = loans.findIndex((l) => l.id === d.id); if (i >= 0) loans[i] = d; });
@@ -1751,10 +1975,24 @@ tr.prod-drag-over {
     renderSelfHomeButtons();
     renderStaffCall();
     if (!$("admin-modal").classList.contains("hidden")) renderAdminTables();
+    // 他端末で利用者が削除された・セルフ登録が止められたら、操作中の画面に残さない
+    if (selfFlow && selfFlow.memberId && !memberById(selfFlow.memberId)) backToSelfHome();
+    else if (selfFlow && selfFlow.type === "register" && !selfFlow.done && settings.selfRegisterEnabled === false) backToSelfHome();
+    else if (selfFlow && !selfFlow.done && selfFlow.itemIds.some((id) => !itemById(id))) {
+      selfFlow.itemIds = selfFlow.itemIds.filter((id) => itemById(id));
+      if (selfFlow.type === "borrow" && selfFlow.memberId) renderSelfBorrowItems();
+      else if (selfFlow.type === "return") renderSelfReturn();
+    }
+    if (staffFlow && staffFlow.memberId && !memberById(staffFlow.memberId)) backToStaffHome();
+    else if (staffFlow && !staffFlow.done && staffFlow.itemIds.some((id) => !itemById(id))) {
+      staffFlow.itemIds = staffFlow.itemIds.filter((id) => itemById(id));
+      updateStaffFlowList();
+    }
   }
   function backToStaffHome() {
     stopInlineScanner();
     staffFlow = null;
+    lastSlip = null;
     $("staff-flow-content").innerHTML = "";
     $("staff-flow").classList.add("hidden");
     $("staff-home").classList.remove("hidden");
@@ -1857,7 +2095,7 @@ tr.prod-drag-over {
       }).join("") + `</div>` : `<p style="padding:8px;color:var(--dark-gray);">利用者が見つかりませんでした</p>`;
   }
   function setStaffMember(memberId) {
-    if (!staffFlow) return;
+    if (!staffFlow || staffFlow.type !== "borrow" || staffFlow.done) return;
     staffFlow.memberId = memberId;
     renderStaffBorrowItems();
   }
@@ -1881,7 +2119,7 @@ tr.prod-drag-over {
   }
   function renderStaffItemSearch() { renderItemSearchResults("staff-item-search", "staff-item-results", "addStaffItemByCode"); }
   function addStaffItemByCode(code) {
-    if (!staffFlow) return;
+    if (!staffFlow || (staffFlow.type !== "borrow" && staffFlow.type !== "return") || staffFlow.done) return false;
     refreshDemo();
     if (addFlowItem(staffFlow, code)) {
       const input = $("staff-item-search");
@@ -1889,7 +2127,9 @@ tr.prod-drag-over {
       const results = $("staff-item-results");
       if (results) results.innerHTML = "";
       updateStaffFlowList();
+      return true;
     }
+    return false;
   }
   function removeStaffItem(id) {
     if (!staffFlow) return;
@@ -1897,7 +2137,7 @@ tr.prod-drag-over {
     updateStaffFlowList();
   }
   async function confirmStaffLoan() {
-    if (!ensureReady() || !staffFlow) return;
+    if (!ensureReady() || !staffFlow || staffFlow.type !== "borrow" || staffFlow.done) return;
     refreshDemo();
     const member = memberById(staffFlow.memberId);
     const list = staffFlow.itemIds.map(itemById).filter(Boolean);
@@ -1910,7 +2150,7 @@ tr.prod-drag-over {
       const created = await doLoan(member, list, "staff", { allowOverdue: overdue.length > 0 });
       renderStaffDone("貸し出しが完了しました", "loan", created);
       renderAll();
-    } catch (e) { if (e && e.userMessage) toast(e.userMessage); renderAll(); }
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); renderAll(); updateStaffFlowList(); }
   }
 
   // ---- スタッフ：返却 ----
@@ -1926,7 +2166,7 @@ tr.prod-drag-over {
     startInlineScanner("staff-item");
   }
   async function confirmStaffReturn() {
-    if (!ensureReady() || !staffFlow) return;
+    if (!ensureReady() || !staffFlow || staffFlow.type !== "return" || staffFlow.done) return;
     refreshDemo();
     const list = staffFlow.itemIds.map(itemById).filter(Boolean);
     if (!list.length) { toast("物品が選択されていません。"); return; }
@@ -1935,7 +2175,7 @@ tr.prod-drag-over {
       const done = await doReturn(list);
       renderStaffDone("返却が完了しました", "return", done);
       renderAll();
-    } catch (e) { if (e && e.userMessage) toast(e.userMessage); renderAll(); }
+    } catch (e) { if (e && e.userMessage) toast(e.userMessage); renderAll(); updateStaffFlowList(); }
   }
   function renderStaffRegister() {
     $("staff-flow-content").innerHTML = staffBackButton() + `
@@ -1947,6 +2187,7 @@ tr.prod-drag-over {
   }
   function renderStaffDone(title, kind, doneLoans) {
     stopInlineScanner();
+    if (staffFlow) staffFlow.done = true;
     lastSlip = { kind, loans: doneLoans };
     const slipOn = settings.slipEnabled !== false;
     $("staff-flow-content").innerHTML = `
@@ -2014,9 +2255,18 @@ tr.prod-drag-over {
     renderSelfCallOverlay();
   }
   async function clearStaffCall() {
+    const prev = staffCall;
     staffCall = { active: false, at: "" };
-    try { await saveStaffCall(); } catch (e) { handleWriteError(e); }
+    try {
+      await saveStaffCall();
+    } catch (e) {
+      staffCall = prev; // 消せていない呼び出しを消えたこと扱いにしない
+      handleWriteError(e);
+      renderStaffCall();
+      return false;
+    }
     renderStaffCall();
+    return true;
   }
   function beepStaffCall() {
     try {
@@ -2136,49 +2386,216 @@ tr.prod-drag-over {
   }
 
   // ---- 物品・利用者の保存／削除（重複防止つき） ----
-  // バーコード・会員番号・電話番号は索引ドキュメントで一意性を守り、
-  // 複数端末で同時に登録しても重複しないようにする。
+  // バーコード・電話番号は settings コレクション内の予約ドキュメント、
+  // 会員番号は同じくカウンタードキュメントで一意性を守る。クエリは使わず、
+  // 対象ドキュメントと予約・カウンターだけをトランザクションで読み書きするので、
+  // 同時登録でも重複しない。予約が古いまま残っていても、持ち主の実記録を
+  // 確認して使われていなければ引き継ぐ。
+  const ITEM_FIELDS = ["name", "category", "barcode", "location", "loanDays", "manualStatus", "author", "note"];
+  const MEMBER_FIELDS = ["name", "kana", "address", "phone", "email", "birthdate", "expires", "note"];
   async function saveItemRecord(record, isNew) {
-    if (DEMO_MODE) { await saveRecord("items", record); return; }
-    try {
-      const { getDoc, setDoc } = fb.fns;
-      const existingSnap = await getDoc(userDoc("items", record.id));
-      if (!isNew && !existingSnap.exists()) throw userError("この物品は削除されています。画面を更新して確認してください。");
-      const existing = existingSnap.exists() ? existingSnap.data() : null;
-      if (existing && activeLoanForItem(record.id)) {
-        if ((existing.barcode || "") !== (record.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
-        if ((existing.manualStatus || "") !== (record.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
+    if (DEMO_MODE) {
+      refreshDemo();
+      const existing = itemById(record.id);
+      if (!isNew && !existing) throw userError("この物品は削除されています。画面を更新して確認してください。");
+      const merged = mergeUnchangedFields(record, editingItemOriginal, existing, ITEM_FIELDS);
+      if (merged.barcode && items.some((i) => i.barcode === merged.barcode && i.id !== merged.id)) {
+        throw userError("そのバーコードは別の物品に使われています。");
       }
-      await setDoc(userDoc("items", record.id), record);
-      const i = items.findIndex((r) => r.id === record.id);
-      if (i >= 0) items[i] = record; else items.push(record);
+      if (existing && activeLoanForItem(merged.id)) {
+        if ((existing.barcode || "") !== (merged.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
+        if ((existing.manualStatus || "") !== (merged.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
+      }
+      merged.activeLoanId = existing ? (existing.activeLoanId || "") : "";
+      await saveRecord("items", merged);
+      return merged;
+    }
+    try {
+      const saved = await fb.fns.runTransaction(fb.db, async (t) => {
+        const existingSnap = await t.get(userDoc("items", record.id));
+        if (!isNew && !existingSnap.exists()) throw userError("この物品は削除されています。画面を更新して確認してください。");
+        const existing = existingSnap.exists() ? Object.assign({}, existingSnap.data(), { id: existingSnap.id }) : null;
+        const merged = mergeUnchangedFields(record, editingItemOriginal, existing, ITEM_FIELDS);
+        merged.activeLoanId = existing ? (existing.activeLoanId || "") : "";
+        if (existing && (merged.barcode || "") !== (existing.barcode || "") ||
+            existing && (merged.manualStatus || "") !== (existing.manualStatus || "")) {
+          let active = !!activeLoanForItem(record.id);
+          if (!active && existing.activeLoanId) {
+            const loanSnap = await t.get(userDoc("loans", String(existing.activeLoanId)));
+            active = loanSnap.exists() && loanSnap.data().status === "active" && loanSnap.data().itemId === record.id;
+            if (!active) merged.activeLoanId = ""; // 返却済みの古い印を掃除する
+          }
+          if (active && (merged.barcode || "") !== (existing.barcode || "")) throw userError("貸出中の物品のバーコードは変更できません。先に返却してください。");
+          if (active && (merged.manualStatus || "") !== (existing.manualStatus || "")) throw userError("貸出中の物品の状態は変更できません。先に返却してください。");
+        }
+        const resRef = merged.barcode ? reservationRef("barcode", merged.barcode) : null;
+        if (resRef) {
+          const resSnap = await t.get(resRef);
+          if (resSnap.exists() && resSnap.data().itemId && resSnap.data().itemId !== record.id) {
+            const otherSnap = await t.get(userDoc("items", String(resSnap.data().itemId)));
+            if (otherSnap.exists() && (otherSnap.data().barcode || "") === merged.barcode) {
+              throw userError("そのバーコードは別の物品に使われています。");
+            }
+          }
+        }
+        let oldResRef = null;
+        if (existing && existing.barcode && existing.barcode !== merged.barcode) {
+          oldResRef = reservationRef("barcode", existing.barcode);
+          if (oldResRef) {
+            const oldSnap = await t.get(oldResRef);
+            if (!oldSnap.exists() || oldSnap.data().itemId !== record.id) oldResRef = null;
+          }
+        }
+        t.set(userDoc("items", record.id), merged);
+        if (resRef) t.set(resRef, { kind: "barcode", itemId: record.id, barcode: merged.barcode, updatedAt: nowIso() });
+        if (oldResRef) t.delete(oldResRef);
+        return merged;
+      });
+      const i = items.findIndex((r) => r.id === saved.id);
+      if (i >= 0) items[i] = saved; else items.push(saved);
+      return saved;
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
   async function deleteItemRecord(id) {
-    if (DEMO_MODE) { await removeRecord("items", id); return; }
-    try {
+    if (DEMO_MODE) {
+      refreshDemo();
       if (activeLoanForItem(id)) throw userError("貸出中の物品は削除できません。先に返却してください。");
-      await fb.fns.deleteDoc(userDoc("items", id));
+      await removeRecord("items", id);
+      return;
+    }
+    try {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const snap = await t.get(userDoc("items", id));
+        if (!snap.exists()) return;
+        const existing = snap.data();
+        let active = !!activeLoanForItem(id);
+        if (!active && existing.activeLoanId) {
+          const loanSnap = await t.get(userDoc("loans", String(existing.activeLoanId)));
+          active = loanSnap.exists() && loanSnap.data().status === "active" && loanSnap.data().itemId === id;
+        }
+        if (active) throw userError("貸出中の物品は削除できません。先に返却してください。");
+        let resRef = existing.barcode ? reservationRef("barcode", existing.barcode) : null;
+        if (resRef) {
+          const resSnap = await t.get(resRef);
+          if (!resSnap.exists() || resSnap.data().itemId !== id) resRef = null;
+        }
+        t.delete(userDoc("items", id));
+        if (resRef) t.delete(resRef);
+      });
       items = items.filter((r) => r.id !== id);
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
+  function maxMemberCodeNumber() {
+    let max = 0;
+    [...members.map((m) => m.code), ...loans.map((l) => l.memberCode)].forEach((code) => {
+      const match = /^M(\d+)$/.exec(String(code || ""));
+      if (match) max = Math.max(max, parseInt(match[1], 10));
+    });
+    return max;
+  }
   async function saveMemberRecord(record, isNew) {
-    record.phoneNormalized = normalizePhone(record.phone);
-    if (DEMO_MODE) { await saveRecord("members", record); return; }
+    if (DEMO_MODE) {
+      refreshDemo();
+      const existing = memberById(record.id);
+      if (!isNew && !existing) throw userError("この利用者は削除されています。画面を更新して確認してください。");
+      const merged = mergeUnchangedFields(record, editingMemberOriginal, existing, MEMBER_FIELDS);
+      merged.phoneNormalized = normalizePhone(merged.phone);
+      if (merged.phoneNormalized && members.some((m) => m.id !== merged.id && normalizePhone(m.phone) === merged.phoneNormalized)) {
+        throw userError("その電話番号はすでに登録されています。");
+      }
+      if (existing && existing.code) merged.code = existing.code;
+      else if (!merged.code || members.some((m) => m.code === merged.code && m.id !== merged.id) ||
+               loans.some((l) => l.memberCode === merged.code && l.memberId !== merged.id)) {
+        merged.code = nextMemberCode();
+      }
+      merged.activeLoanSummary = existing && Array.isArray(existing.activeLoanSummary) ? existing.activeLoanSummary : [];
+      await saveRecord("members", merged);
+      return merged;
+    }
     try {
-      const { getDoc, setDoc } = fb.fns;
-      const existingSnap = await getDoc(userDoc("members", record.id));
-      if (!isNew && !existingSnap.exists()) throw userError("この利用者は削除されています。画面を更新して確認してください。");
-      await setDoc(userDoc("members", record.id), record);
-      const i = members.findIndex((r) => r.id === record.id);
-      if (i >= 0) members[i] = record; else members.push(record);
+      const saved = await fb.fns.runTransaction(fb.db, async (t) => {
+        const existingSnap = await t.get(userDoc("members", record.id));
+        if (!isNew && !existingSnap.exists()) throw userError("この利用者は削除されています。画面を更新して確認してください。");
+        const existing = existingSnap.exists() ? Object.assign({}, existingSnap.data(), { id: existingSnap.id }) : null;
+        const merged = mergeUnchangedFields(record, editingMemberOriginal, existing, MEMBER_FIELDS);
+        merged.phoneNormalized = normalizePhone(merged.phone);
+        merged.activeLoanSummary = existing && Array.isArray(existing.activeLoanSummary) ? existing.activeLoanSummary : [];
+        // 会員番号は保存の瞬間にカウンターで採番する（同時登録でもぶつからない。
+        // 削除済みの番号も再利用しない）
+        let counterRef = null;
+        let counterNext = null;
+        if (existing && existing.code) {
+          merged.code = existing.code;
+        } else {
+          counterRef = userDoc("settings", "memberCodeCounter");
+          const counterSnap = await t.get(counterRef);
+          let max = maxMemberCodeNumber();
+          if (counterSnap.exists() && Number.isInteger(Number(counterSnap.data().next))) {
+            max = Math.max(max, Number(counterSnap.data().next) - 1);
+          }
+          merged.code = "M" + String(max + 1).padStart(8, "0");
+          counterNext = max + 2;
+        }
+        const resRef = merged.phoneNormalized ? reservationRef("phone", merged.phoneNormalized) : null;
+        if (resRef) {
+          const resSnap = await t.get(resRef);
+          if (resSnap.exists() && resSnap.data().memberId && resSnap.data().memberId !== record.id) {
+            const otherSnap = await t.get(userDoc("members", String(resSnap.data().memberId)));
+            if (otherSnap.exists() && normalizePhone(otherSnap.data().phone) === merged.phoneNormalized) {
+              throw userError("その電話番号はすでに登録されています。");
+            }
+          }
+        }
+        let oldResRef = null;
+        const oldPhone = existing ? normalizePhone(existing.phone) : "";
+        if (oldPhone && oldPhone !== merged.phoneNormalized) {
+          oldResRef = reservationRef("phone", oldPhone);
+          if (oldResRef) {
+            const oldSnap = await t.get(oldResRef);
+            if (!oldSnap.exists() || oldSnap.data().memberId !== record.id) oldResRef = null;
+          }
+        }
+        t.set(userDoc("members", record.id), merged);
+        if (resRef) t.set(resRef, { kind: "phone", memberId: record.id, phoneNormalized: merged.phoneNormalized, updatedAt: nowIso() });
+        if (oldResRef) t.delete(oldResRef);
+        if (counterRef) t.set(counterRef, { next: counterNext, updatedAt: nowIso() });
+        return merged;
+      });
+      const i = members.findIndex((r) => r.id === saved.id);
+      if (i >= 0) members[i] = saved; else members.push(saved);
+      return saved;
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
   async function deleteMemberRecord(id) {
-    if (DEMO_MODE) { await removeRecord("members", id); return; }
-    try {
+    if (DEMO_MODE) {
+      refreshDemo();
       if (activeLoansForMember(id).length) throw userError("貸出中の物品がある利用者は削除できません。");
-      await fb.fns.deleteDoc(userDoc("members", id));
+      await removeRecord("members", id);
+      return;
+    }
+    try {
+      await fb.fns.runTransaction(fb.db, async (t) => {
+        const snap = await t.get(userDoc("members", id));
+        if (!snap.exists()) return;
+        const existing = snap.data();
+        let active = activeLoansForMember(id).length > 0;
+        if (!active && Array.isArray(existing.activeLoanSummary)) {
+          for (const entry of existing.activeLoanSummary) {
+            if (!entry || !entry.loanId) continue;
+            const loanSnap = await t.get(userDoc("loans", String(entry.loanId)));
+            if (loanSnap.exists() && loanSnap.data().status === "active" && loanSnap.data().memberId === id) { active = true; break; }
+          }
+        }
+        if (active) throw userError("貸出中の物品がある利用者は削除できません。");
+        const phone = normalizePhone(existing.phone);
+        let resRef = phone ? reservationRef("phone", phone) : null;
+        if (resRef) {
+          const resSnap = await t.get(resRef);
+          if (!resSnap.exists() || resSnap.data().memberId !== id) resRef = null;
+        }
+        t.delete(userDoc("members", id));
+        if (resRef) t.delete(resRef);
+      });
       members = members.filter((r) => r.id !== id);
     } catch (e) { if (e && e.userMessage) throw e; handleWriteError(e); throw e; }
   }
@@ -2186,6 +2603,7 @@ tr.prod-drag-over {
   // ---- 物品 登録・編集・詳細 ----
   function openItemEdit(id) {
     const item = id ? itemById(id) : null;
+    editingItemOriginal = item ? Object.assign({}, item) : null;
     $("item-edit-title").textContent = item ? "物品を編集" : "物品を登録";
     $("item-id").value = item ? item.id : "";
     $("item-name").value = item ? item.name || "" : "";
@@ -2211,8 +2629,10 @@ tr.prod-drag-over {
   }
   function drawBarcode(selector, code) {
     try {
-      if (window.JsBarcode) JsBarcode(selector, code, { format: "CODE128", displayValue: false, height: 56, margin: 8 });
-    } catch (e) { /* 描画できない文字が含まれている場合 */ }
+      if (!window.JsBarcode) return false;
+      JsBarcode(selector, code, { format: "CODE128", displayValue: false, height: 56, margin: 8 });
+      return true;
+    } catch (e) { return false; /* 描画できない文字が含まれている場合 */ }
   }
   function issueItemBarcode() {
     $("item-barcode").value = issueBarcodeValue();
@@ -2275,15 +2695,33 @@ tr.prod-drag-over {
     if (!code) { toast("先にバーコードを読み取るか発行してください。"); return; }
     printLabelHtml($("item-name").value.trim(), code);
   }
+  let printToken = 0;
   function printAreaHtml(html, afterDraw) {
+    const token = ++printToken;
     const area = $("print-area");
     area.innerHTML = html;
     area.classList.remove("hidden");
-    if (afterDraw) afterDraw();
+    if (afterDraw && afterDraw() === false) {
+      area.classList.add("hidden");
+      area.innerHTML = "";
+      return;
+    }
     // 印刷プレビューが開く前に消してしまわないよう、印刷終了後に片付ける
-    const done = () => { area.classList.add("hidden"); area.innerHTML = ""; };
+    const done = () => {
+      if (token !== printToken) return;
+      area.classList.add("hidden");
+      area.innerHTML = "";
+    };
     if (window.addEventListener) window.addEventListener("afterprint", done, { once: true });
-    window.print();
+    // QRコード画像が読み込まれる前に印刷すると空白になるため、未読込の画像だけ待つ
+    const pending = [...area.querySelectorAll("img")].filter((img) => !img.complete);
+    if (!pending.length) { window.print(); return; }
+    const loaded = Promise.all(pending.map((img) => new Promise((resolve) => {
+      img.addEventListener("load", resolve, { once: true });
+      img.addEventListener("error", resolve, { once: true });
+    })));
+    Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 600))])
+      .then(() => { if (token === printToken) window.print(); });
   }
   function printLabelHtml(name, code) {
     if (!window.JsBarcode) { toast("バーコードを描画できませんでした。通信状況を確認して再読み込みしてください。"); return; }
@@ -2291,7 +2729,11 @@ tr.prod-drag-over {
       <div style="font-weight:bold;">${esc(name)}</div>
       <svg id="print-barcode-svg"></svg>
       <div>${esc(code)}</div>
-    </div>`, () => drawBarcode("#print-barcode-svg", code));
+    </div>`, () => {
+      if (drawBarcode("#print-barcode-svg", code)) return true;
+      toast("このバーコードは描画できません。英数字のバーコードにしてください。");
+      return false;
+    });
   }
   function openItemDetail(id) {
     const item = itemById(id);
@@ -2324,6 +2766,7 @@ tr.prod-drag-over {
   // ---- 利用者 登録・編集・詳細 ----
   function openMemberEdit(id) {
     const m = id ? memberById(id) : null;
+    editingMemberOriginal = m ? Object.assign({}, m) : null;
     $("member-edit-title").textContent = m ? "利用者を編集" : "利用者を登録";
     $("member-id").value = m ? m.id : "";
     $("member-name").value = m ? m.name || "" : "";
@@ -2395,19 +2838,28 @@ tr.prod-drag-over {
     </div>`;
   }
   function drawMemberCard(m, prefix) {
+    let ok = true;
     const qrBox = $(prefix + "-qr");
-    if (qrBox && window.QRCode) {
-      qrBox.innerHTML = "";
-      new QRCode(qrBox, { text: m.code || m.id, width: 140, height: 140 });
+    if (qrBox) {
+      if (window.QRCode) {
+        try {
+          qrBox.innerHTML = "";
+          new QRCode(qrBox, { text: m.code || m.id, width: 140, height: 140 });
+        } catch (e) { ok = false; }
+      } else ok = false;
     }
-    if (m.code) drawBarcode("#" + prefix + "-barcode", m.code);
+    if (m.code && !drawBarcode("#" + prefix + "-barcode", m.code)) ok = false;
+    return ok;
   }
   function printMemberCard(id) {
     const m = memberById(id);
     if (!m) return;
     if (!window.QRCode && !window.JsBarcode) { toast("カードを描画できませんでした。通信状況を確認して再読み込みしてください。"); return; }
     if (!window.QRCode || !window.JsBarcode) toast("カードの一部を描画できませんでした。通信状況を確認してください。");
-    printAreaHtml(memberCardHtml(m, "print-card"), () => drawMemberCard(m, "print-card"));
+    printAreaHtml(memberCardHtml(m, "print-card"), () => {
+      if (!drawMemberCard(m, "print-card")) toast("カードの一部を描画できませんでした。通信状況を確認してください。");
+      return true;
+    });
   }
   function openMemberDetail(id) {
     const m = memberById(id);
@@ -2439,6 +2891,7 @@ tr.prod-drag-over {
 
   // ---- 設定・バックアップ ----
   function loadSettingsForm() {
+    settingsFormOriginal = sanitizeSettings(settings);
     $("set-facility-name").value = settings.facilityName || "";
     $("set-loan-days").value = settings.loanDays || 14;
     $("set-loan-limit").value = settings.loanLimit || 5;
@@ -2468,12 +2921,13 @@ tr.prod-drag-over {
     if (!Number.isInteger(loanDays) || loanDays < 1) { toast("標準貸出期間は1以上の整数（日）で入力してください。"); return; }
     if (!Number.isInteger(loanLimit) || loanLimit < 1) { toast("貸出上限は1以上の整数（点）で入力してください。"); return; }
     const prev = settings;
+    const original = settingsFormOriginal;
     const regFields = {};
     REG_FIELDS.forEach(({ key }) => {
       const required = $("set-reg-" + key + "-required").checked;
       regFields[key] = { show: required || $("set-reg-" + key + "-show").checked, required };
     });
-    settings = {
+    const formSettings = {
       facilityName: $("set-facility-name").value.trim() || "図書館",
       loanDays, loanLimit,
       selfPasscode: $("set-self-passcode").value.trim(),
@@ -2481,7 +2935,14 @@ tr.prod-drag-over {
       slipEnabled: $("set-slip-enabled").checked,
       regFields
     };
-    try { await saveSettingsRecord(prev); toast("設定を保存しました。"); renderAll(); } catch (e) {}
+    settings = mergeSettings(formSettings, original, prev);
+    try {
+      await saveSettingsRecord(prev, formSettings, original);
+      settingsFormOriginal = sanitizeSettings(settings);
+      loadSettingsForm();
+      toast("設定を保存しました。");
+      renderAll();
+    } catch (e) {}
   }
   function downloadFile(name, text, type) {
     const a = document.createElement("a");
@@ -2491,6 +2952,7 @@ tr.prod-drag-over {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   function exportBackup() {
+    if (!ensureReady()) return;
     downloadFile("rapilibrary-backup-" + fmtDate(nowIso()).replace(/\//g, "-") + ".json",
       JSON.stringify({ app: "rapilibrary", version: APP_VERSION, exportedAt: nowIso(), items, members, loans, settings }, null, 2));
   }
@@ -2514,6 +2976,15 @@ tr.prod-drag-over {
     const itemsIn = checkRecords(data.items, "物品");
     const membersIn = checkRecords(data.members, "利用者");
     const loansIn = checkRecords(data.loans, "貸出履歴");
+    itemsIn.forEach((i) => { if (i.barcode !== undefined && i.barcode !== null) i.barcode = String(i.barcode); });
+    membersIn.forEach((m) => {
+      if (m.code !== undefined && m.code !== null) m.code = String(m.code);
+      if (m.phone !== undefined && m.phone !== null) m.phone = String(m.phone);
+    });
+    loansIn.forEach((l) => {
+      if (l.itemId !== undefined && l.itemId !== null) l.itemId = String(l.itemId);
+      if (l.memberId !== undefined && l.memberId !== null) l.memberId = String(l.memberId);
+    });
     const seenBarcode = new Map();
     itemsIn.forEach((i) => {
       if (!i.barcode) return;
@@ -2536,9 +3007,19 @@ tr.prod-drag-over {
         if (members.some((x) => x.id !== m.id && normalizePhone(x.phone) === ph)) throw userError("電話番号が現在の別の利用者と重複しています。取り込みを中止しました。");
       }
     });
+    membersIn.forEach((m) => {
+      if (m.code && [...loans, ...loansIn].some((l) => l.memberCode === m.code && String(l.memberId) !== m.id)) {
+        throw userError("会員番号「" + m.code + "」は過去の貸出履歴で別の利用者に使われています。取り込みを中止しました。");
+      }
+    });
+    const knownItemIds = new Set([...items.map((i) => i.id), ...itemsIn.map((i) => i.id)]);
+    const knownMemberIds = new Set([...members.map((m) => m.id), ...membersIn.map((m) => m.id)]);
     const activeByItem = new Map();
     loansIn.forEach((l) => {
-      if (l.status && l.status !== "active" && l.status !== "returned") throw userError("貸出履歴に不明な状態が含まれています。取り込みを中止しました。");
+      if (l.status !== "active" && l.status !== "returned") throw userError("貸出履歴に不明な状態が含まれています。取り込みを中止しました。");
+      if (l.status === "active" && (!knownItemIds.has(l.itemId) || !knownMemberIds.has(l.memberId))) {
+        throw userError("貸出中の記録に対応する物品または利用者がありません。取り込みを中止しました。");
+      }
       if (l.status === "active") {
         if (!l.itemId || !l.memberId) throw userError("貸出中の記録に物品または利用者がありません。取り込みを中止しました。");
         if (activeByItem.has(l.itemId) && activeByItem.get(l.itemId) !== l.id) throw userError("同じ物品の貸出中記録が重複しています。取り込みを中止しました。");
@@ -2569,14 +3050,37 @@ tr.prod-drag-over {
     }
     if (!confirm("バックアップを取り込むと現在のデータに上書き・追加されます。続けますか？")) return;
     const { itemsIn, membersIn, loansIn, settingsIn } = parsed;
+    // 取り込み後の貸出中記録から、物品・利用者の印を作り直す
+    const mergedLoansForMarkers = (() => {
+      const map = new Map(loans.map((r) => [r.id, r]));
+      loansIn.forEach((r) => map.set(r.id, r));
+      return [...map.values()];
+    })();
+    const activeAfterImport = mergedLoansForMarkers.filter((l) => l.status === "active");
+    itemsIn.forEach((i) => {
+      const active = activeAfterImport.find((l) => l.itemId === i.id);
+      i.activeLoanId = active ? active.id : "";
+    });
+    membersIn.forEach((m) => {
+      m.activeLoanSummary = activeAfterImport.filter((l) => l.memberId === m.id)
+        .map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }));
+    });
     if (DEMO_MODE) {
-      const prev = { items, members, loans, settings };
+      const prev = JSON.parse(JSON.stringify({ items, members, loans, settings }));
       const merge = (cur, incoming) => {
         const map = new Map(cur.map((r) => [r.id, r]));
         incoming.forEach((r) => map.set(r.id, r));
         return [...map.values()];
       };
       items = merge(items, itemsIn); members = merge(members, membersIn); loans = merge(loans, loansIn);
+      items.forEach((i) => {
+        const active = activeAfterImport.find((l) => l.itemId === i.id);
+        i.activeLoanId = active ? active.id : "";
+      });
+      members.forEach((m) => {
+        m.activeLoanSummary = activeAfterImport.filter((l) => l.memberId === m.id)
+          .map((l) => ({ loanId: l.id, itemId: l.itemId, dueAt: l.dueAt }));
+      });
       if (settingsIn) settings = settingsIn;
       try { persistDemo(); } catch (e) {
         items = prev.items; members = prev.members; loans = prev.loans; settings = prev.settings;
@@ -2588,18 +3092,48 @@ tr.prod-drag-over {
       return;
     }
     // Firestore: まとめて書き込み、途中失敗を成功扱いにしない
+    // 会員番号カウンターが現在の値より戻らないよう先に読む
+    let counterNext = maxMemberCodeNumber() + 1;
+    [...membersIn.map((m) => m.code), ...loansIn.map((l) => l.memberCode)].forEach((code) => {
+      const match = /^M(\d+)$/.exec(String(code || ""));
+      if (match) counterNext = Math.max(counterNext, parseInt(match[1], 10) + 1);
+    });
+    try {
+      const counterSnap = await fb.fns.getDoc(userDoc("settings", "memberCodeCounter"));
+      if (counterSnap.exists() && Number.isInteger(Number(counterSnap.data().next))) {
+        counterNext = Math.max(counterNext, Number(counterSnap.data().next));
+      }
+    } catch (e) {
+      handleWriteError(e);
+      toast("取り込みに失敗しました。データは変更されていません。");
+      return;
+    }
     const ops = [];
-    itemsIn.forEach((r) => { ops.push(["items", r.id, r]); });
-    membersIn.forEach((r) => { r.phoneNormalized = normalizePhone(r.phone); ops.push(["members", r.id, r]); });
+    itemsIn.forEach((r) => {
+      ops.push(["items", r.id, r]);
+      if (r.barcode) {
+        const ref = reservationRef("barcode", r.barcode);
+        if (ref) ops.push([null, ref, { kind: "barcode", itemId: r.id, barcode: r.barcode, updatedAt: nowIso() }]);
+      }
+    });
+    membersIn.forEach((r) => {
+      r.phoneNormalized = normalizePhone(r.phone);
+      ops.push(["members", r.id, r]);
+      if (r.phoneNormalized) {
+        const ref = reservationRef("phone", r.phoneNormalized);
+        if (ref) ops.push([null, ref, { kind: "phone", memberId: r.id, phoneNormalized: r.phoneNormalized, updatedAt: nowIso() }]);
+      }
+    });
     loansIn.forEach((r) => {
       ops.push(["loans", r.id, r]);
     });
     if (settingsIn) ops.push(["settings", "main", settingsIn]);
+    ops.push(["settings", "memberCodeCounter", { next: counterNext, updatedAt: nowIso() }]);
     let committed = 0;
     try {
       for (let i = 0; i < ops.length; i += 400) {
         const batch = fb.fns.writeBatch(fb.db);
-        ops.slice(i, i + 400).forEach(([kind, id, data]) => batch.set(userDoc(kind, id), data));
+        ops.slice(i, i + 400).forEach(([kind, id, data]) => batch.set(kind ? userDoc(kind, id) : id, data));
         await batch.commit();
         committed += Math.min(400, ops.length - i);
       }
@@ -2612,6 +3146,7 @@ tr.prod-drag-over {
     renderAll(); loadSettingsForm();
   }
   function exportLoansCsv() {
+    if (!ensureReady()) return;
     const rows = [["貸出日", "物品名", "バーコード", "利用者", "会員番号", "返却予定日", "返却日", "状態"]];
     loans.slice().sort((a, b) => String(a.loanedAt).localeCompare(String(b.loanedAt))).forEach((l) => {
       rows.push([fmtDateTime(l.loanedAt), l.itemName, l.barcode, l.memberName, l.memberCode,
@@ -2635,11 +3170,22 @@ tr.prod-drag-over {
     // 途中で離れた場合も、前の利用者の名前や登録内容を画面に残さない
     selfIdleTimer = setTimeout(backToSelfHome, 120000);
   }
+  if (typeof document !== "undefined" && document.addEventListener) {
+    // 登録フォーム入力中など、操作している間は放置タイマーを進めない
+    // （完了画面は対象外。20秒で必ずホームに戻る）
+    const noteSelfActivity = () => {
+      if (selfFlow && !selfFlow.done && !$("self-app").classList.contains("hidden")) resetSelfIdleTimer();
+    };
+    document.addEventListener("input", noteSelfActivity);
+    document.addEventListener("keydown", noteSelfActivity);
+    document.addEventListener("pointerdown", noteSelfActivity);
+  }
   function enterSelfMode() {
     if (!settings.selfPasscode) {
       toast("セルフ端末用パスワードが設定されていません。設定でパスワードを入力して保存してください。");
       return;
     }
+    backToStaffHome(); // スタッフ操作途中の利用者情報を残したままセルフに切り替えない
     $("staff-app").classList.add("hidden");
     $("self-app").classList.remove("hidden");
     backToSelfHome();
@@ -2661,6 +3207,10 @@ tr.prod-drag-over {
     clearTimeout(selfDoneTimer);
     clearTimeout(selfIdleTimer);
     selfFlow = null;
+    lastSlip = null;
+    lastSelfItemScanCode = null;
+    $("toast").classList.add("hidden");
+    closeScanner(); // 読み取り画面・カメラを開いたままホームに戻らない
     $("self-flow-content").innerHTML = "";
     $("self-flow").classList.add("hidden");
     $("self-home").classList.remove("hidden");
@@ -2687,7 +3237,7 @@ tr.prod-drag-over {
     return `<div class="cart-list" style="border:2px solid var(--border);border-radius:8px;">` + list.map((item) => {
       const st = itemStatus(item);
       const sub = selfFlow.type === "return" && st.loan
-        ? `${esc(st.loan.memberName)} さんの借りたもの・返却予定 ${fmtDate(st.loan.dueAt)}`
+        ? `返却予定 ${fmtDate(st.loan.dueAt)}`
         : `返却予定 ${fmtDate(addDays(nowIso(), loanDaysFor(item)))}`;
       return `<div class="cart-item">
         <div class="cart-item-info">
@@ -2699,26 +3249,28 @@ tr.prod-drag-over {
     }).join("") + `</div>`;
   }
   function removeSelfItem(id) {
-    if (!selfFlow) return;
+    if (!selfFlow || selfFlow.done) return;
+    lastSelfItemScanCode = null;
     resetSelfIdleTimer();
     selfFlow.itemIds = selfFlow.itemIds.filter((x) => x !== id);
     if (selfFlow.type === "borrow") renderSelfBorrowItems(); else renderSelfReturn();
   }
   function addSelfItemByCode(code) {
-    if (!selfFlow) return;
+    if (!selfFlow || selfFlow.done || (selfFlow.type !== "borrow" && selfFlow.type !== "return")) return false;
     resetSelfIdleTimer();
     refreshDemo();
     const item = findItemByCode(code);
-    if (!item) { toast("物品が見つかりませんでした。バーコードを確認してください。"); return; }
-    if (selfFlow.itemIds.includes(item.id)) { toast("その物品はすでに読み取られています。"); return; }
+    if (!item) { toast("物品が見つかりませんでした。バーコードを確認してください。"); return false; }
+    if (selfFlow.itemIds.includes(item.id)) { toast("その物品はすでに読み取られています。"); return false; }
     if (selfFlow.type === "borrow" && !itemStatus(item).lendable) {
-      toast("「" + item.name + "」は" + itemStatus(item).label + "のため借りられません。"); return;
+      toast("「" + item.name + "」は" + itemStatus(item).label + "のため借りられません。"); return false;
     }
     if (selfFlow.type === "return" && !activeLoanForItem(item.id)) {
-      toast("「" + item.name + "」は貸出中ではありません。"); return;
+      toast("「" + item.name + "」は貸出中ではありません。"); return false;
     }
     selfFlow.itemIds.push(item.id);
     if (selfFlow.type === "borrow") renderSelfBorrowItems(); else renderSelfReturn();
+    return true;
   }
 
   // ---- 借りる ----
@@ -2733,7 +3285,7 @@ tr.prod-drag-over {
         : "カードをお持ちでない方は、最初の画面の「利用者登録」から登録してください。"}</p>`;
   }
   function setSelfMember(code) {
-    if (!selfFlow) return;
+    if (!selfFlow || selfFlow.type !== "borrow" || selfFlow.done) return;
     resetSelfIdleTimer();
     refreshDemo();
     const member = findMemberByCode(code);
@@ -2756,7 +3308,7 @@ tr.prod-drag-over {
         <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('self-item')">物品のバーコードを読み取る</button>
       </div>
       <div class="scan-row">
-        <input type="text" id="self-item-input" placeholder="バーコードを手入力">
+        <input type="text" id="self-item-input" placeholder="バーコードを手入力" autocomplete="off">
         <button type="button" onclick="addSelfItemByCode(document.getElementById('self-item-input').value)">追加</button>
       </div>
       ${selfItemListHtml()}
@@ -2765,7 +3317,7 @@ tr.prod-drag-over {
       </div>`;
   }
   async function confirmSelfBorrow() {
-    if (!ensureReady() || !selfFlow) return;
+    if (!ensureReady() || !selfFlow || selfFlow.type !== "borrow" || selfFlow.done) return;
     refreshDemo();
     const member = memberById(selfFlow.memberId);
     const list = selfFlow.itemIds.map(itemById).filter(Boolean);
@@ -2780,7 +3332,10 @@ tr.prod-drag-over {
       const created = await doLoan(member, list, "self");
       renderSelfDone("貸出が完了しました", "loan", created);
       renderAll();
-    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
+    } catch (e) {
+      if (e && e.userMessage) toast(e.userMessage);
+      if (selfFlow && !selfFlow.done && memberById(selfFlow.memberId)) renderSelfBorrowItems();
+    }
   }
 
   // ---- 返す ----
@@ -2791,7 +3346,7 @@ tr.prod-drag-over {
         <button type="button" class="primary" style="font-size:20px;padding:16px 28px;" onclick="openScanner('self-item')">バーコードを読み取る</button>
       </div>
       <div class="scan-row">
-        <input type="text" id="self-item-input" placeholder="バーコードを手入力">
+        <input type="text" id="self-item-input" placeholder="バーコードを手入力" autocomplete="off">
         <button type="button" onclick="addSelfItemByCode(document.getElementById('self-item-input').value)">追加</button>
       </div>
       ${selfItemListHtml()}
@@ -2800,7 +3355,7 @@ tr.prod-drag-over {
       </div>`;
   }
   async function confirmSelfReturn() {
-    if (!ensureReady() || !selfFlow) return;
+    if (!ensureReady() || !selfFlow || selfFlow.type !== "return" || selfFlow.done) return;
     refreshDemo();
     const list = selfFlow.itemIds.map(itemById).filter(Boolean);
     if (!list.length) { toast("物品が読み取られていません。"); return; }
@@ -2809,16 +3364,19 @@ tr.prod-drag-over {
       const done = await doReturn(list);
       renderSelfDone("返却が完了しました", "return", done);
       renderAll();
-    } catch (e) { if (e && e.userMessage) toast(e.userMessage); }
+    } catch (e) {
+      if (e && e.userMessage) toast(e.userMessage);
+      if (selfFlow && !selfFlow.done) renderSelfReturn();
+    }
   }
 
   // ---- 利用者登録（スタッフ・セルフ共通、項目は設定で決める） ----
   function registrationFormHtml() {
     const fields = settings.regFields || defaultRegFields();
     const rows = REG_FIELDS.filter(({ key }) => fields[key] && fields[key].show).map(({ key, label, type }) =>
-      `<div class="form-group"><label>${esc(label)}${fields[key].required ? " *" : ""}</label><input type="${type}" id="reg-${key}"></div>`).join("");
+      `<div class="form-group"><label>${esc(label)}${fields[key].required ? " *" : ""}</label><input type="${type}" id="reg-${key}" autocomplete="off"></div>`).join("");
     return `<div class="member-form-grid">
-        <div class="form-group"><label>氏名 *</label><input type="text" id="reg-name"></div>
+        <div class="form-group"><label>氏名 *</label><input type="text" id="reg-name" autocomplete="off"></div>
         ${rows}
       </div>`;
   }
@@ -2832,7 +3390,12 @@ tr.prod-drag-over {
   }
   async function confirmRegister(mode) {
     const flow = mode === "self" ? selfFlow : staffFlow;
-    if (!ensureReady() || !flow) return;
+    if (!ensureReady() || !flow || flow.type !== "register" || flow.done) return;
+    if (mode === "self" && settings.selfRegisterEnabled === false) {
+      toast("利用者登録はスタッフにお声がけください。");
+      backToSelfHome();
+      return;
+    }
     refreshDemo();
     const fields = settings.regFields || defaultRegFields();
     const values = { name: $("reg-name").value.trim() };
@@ -2847,28 +3410,22 @@ tr.prod-drag-over {
     if (values.phone) {
       const existing = members.find((m) => normalizePhone(m.phone) && normalizePhone(m.phone) === normalizePhone(values.phone));
       if (existing) {
-        toast("その電話番号はすでに登録されています（会員番号 " + existing.code + "）。");
+        // セルフ端末では他人の会員番号を教えない
+        toast(mode === "self"
+          ? "その電話番号はすでに登録されています。スタッフにお声がけください。"
+          : "その電話番号はすでに登録されています（会員番号 " + existing.code + "）。");
         return;
       }
     }
-    const member = {
+    let member = {
       id: uid(), name: values.name, kana: values.kana || "", address: values.address || "",
       phone: values.phone || "", email: values.email || "", birthdate: values.birthdate || "",
       code: nextMemberCode(), expires: "", note: "", createdAt: nowIso()
     };
     try {
-      // 別端末と同時に登録して会員番号がぶつかったら、次の番号でやり直す
-      for (let attempt = 0; ; attempt++) {
-        try { await saveMemberRecord(member, true); break; }
-        catch (e) {
-          if (e && e.userMessage && e.userMessage.includes("会員番号") && attempt < 20) {
-            const n = parseInt(member.code.slice(1), 10) + 1;
-            member.code = "M" + String(n).padStart(8, "0");
-            continue;
-          }
-          throw e;
-        }
-      }
+      // 会員番号は保存時に採番されるので、実際に保存された記録でカードを表示する
+      member = await saveMemberRecord(member, true);
+      flow.done = true;
       const backFn = mode === "self" ? "backToSelfHome()" : "backToStaffHome()";
       const html = `
         <h2>登録が完了しました</h2>
@@ -2895,6 +3452,7 @@ tr.prod-drag-over {
   async function confirmStaffRegister() { return confirmRegister("staff"); }
   function renderSelfDone(title, kind, doneLoans) {
     clearTimeout(selfIdleTimer);
+    if (selfFlow) selfFlow.done = true;
     lastSlip = { kind, loans: doneLoans };
     const slipOn = settings.slipEnabled !== false;
     $("self-flow-content").innerHTML = `
@@ -2919,12 +3477,13 @@ tr.prod-drag-over {
     "self-member": "利用者カード読み取り",
     "self-item": "物品のバーコード読み取り"
   };
-  async function openScanner(target) {
-    if (scannerOpening) return;
-    scannerOpening = true;
-    try { await openScannerInner(target); } finally { scannerOpening = false; }
-  }
-  async function openScannerInner(target) {
+  let scannerGen = 0;
+  let scannerChain = Promise.resolve();
+  let scannerRouting = false;
+  function openScanner(target, opts) {
+    opts = opts || {};
+    if (target === "self-item" && !opts.reopen) lastSelfItemScanCode = null;
+    const gen = ++scannerGen;
     scannerTarget = target;
     scannerBusy = false;
     $("scanner-title").textContent = SCANNER_TITLES[target] || "読み取り";
@@ -2932,6 +3491,12 @@ tr.prod-drag-over {
     $("scanner-status").textContent = "";
     $("scanner-manual-input").value = "";
     openModal("scanner-modal");
+    // 起動・停止を直列化する。閉じた直後に開き直しても前のカメラが残らない
+    scannerChain = scannerChain.then(() => openScannerInner(target, gen));
+    return scannerChain;
+  }
+  async function openScannerInner(target, gen) {
+    if (gen !== scannerGen) return;
     if (!window.Html5Qrcode) {
       $("scanner-status").textContent = target === "self-member"
         ? "読み取り機能を読み込めませんでした。スタッフ呼び出しボタンでお知らせください。"
@@ -2941,24 +3506,45 @@ tr.prod-drag-over {
     try {
       if (!scannerInstance) scannerInstance = new Html5Qrcode("scanner-box");
       if (scannerInstance.isScanning) await scannerInstance.stop();
+      if (gen !== scannerGen) return;
       await scannerInstance.start(
         { facingMode: "environment" },
         { fps: 10, qrbox: { width: 280, height: 200 } },
-        (decoded) => { if (!scannerBusy) { scannerBusy = true; routeScanResult(decoded); } },
+        (decoded) => {
+          if (gen !== scannerGen || scannerBusy) return;
+          // セルフ連続読み取り：追加したばかりの同じバーコードが視界に残っていても
+          // 読み直して閉じる・開くを繰り返さない
+          if (target === "self-item" && String(decoded).trim() === lastSelfItemScanCode) {
+            scannerBusy = true;
+            setTimeout(() => { if (gen === scannerGen) scannerBusy = false; }, 700);
+            return;
+          }
+          scannerBusy = true;
+          routeScanResult(decoded);
+        },
         () => {}
       );
+      if (gen !== scannerGen && scannerInstance.isScanning) {
+        try { await scannerInstance.stop(); } catch (e) {}
+      }
     } catch (e) {
-      $("scanner-status").textContent = target === "self-member"
-        ? "カメラを起動できません。スタッフ呼び出しボタンでお知らせください。"
-        : "カメラを起動できません。カメラの許可を確認するか、コードを手入力してください。";
+      if (gen === scannerGen) {
+        $("scanner-status").textContent = target === "self-member"
+          ? "カメラを起動できません。スタッフ呼び出しボタンでお知らせください。"
+          : "カメラを起動できません。カメラの許可を確認するか、コードを手入力してください。";
+      }
     }
   }
-  async function closeScanner() {
+  function closeScanner() {
     closeModal("scanner-modal");
     scannerTarget = null;
-    if (scannerInstance && scannerInstance.isScanning) {
-      try { await scannerInstance.stop(); } catch (e) {}
-    }
+    scannerGen++;
+    scannerChain = scannerChain.then(async () => {
+      if (scannerInstance && scannerInstance.isScanning) {
+        try { await scannerInstance.stop(); } catch (e) {}
+      }
+    });
+    return scannerChain;
   }
   function submitScannerManual() {
     const code = $("scanner-manual-input").value.trim();
@@ -2966,23 +3552,30 @@ tr.prod-drag-over {
     routeScanResult(code);
   }
   async function routeScanResult(code) {
-    const target = scannerTarget;
-    await closeScanner();
-    if (target === "staff-item") {
-      addStaffItemByCode(code);
-    } else if (target === "staff-member") {
-      const member = findMemberByCode(code);
-      if (!member) { toast("利用者が見つかりませんでした。"); return; }
-      setStaffMember(member.id);
-    } else if (target === "item-barcode") {
-      $("item-barcode").value = String(code).trim();
-      renderItemBarcodePreview();
-    } else if (target === "self-member") {
-      setSelfMember(code);
-    } else if (target === "self-item") {
-      addSelfItemByCode(code);
-      // 続けて次の物品も読み取れるように、読み取り画面に戻る（閉じれば明細へ）
-      if (selfFlow) openScanner("self-item");
+    if (scannerRouting) return;
+    scannerRouting = true;
+    try {
+      const target = scannerTarget;
+      await closeScanner();
+      if (target === "staff-item") {
+        addStaffItemByCode(code);
+      } else if (target === "staff-member") {
+        const member = findMemberByCode(code);
+        if (!member) { toast("利用者が見つかりませんでした。"); return; }
+        setStaffMember(member.id);
+      } else if (target === "item-barcode") {
+        $("item-barcode").value = String(code).trim();
+        renderItemBarcodePreview();
+      } else if (target === "self-member") {
+        setSelfMember(code);
+      } else if (target === "self-item") {
+        const added = addSelfItemByCode(code);
+        lastSelfItemScanCode = added ? String(code).trim() : null;
+        // 続けて次の物品も読み取れるように、読み取り画面に戻る（閉じれば明細へ）
+        if (selfFlow && !selfFlow.done) openScanner("self-item", { reopen: true });
+      }
+    } finally {
+      scannerRouting = false;
     }
   }
 
